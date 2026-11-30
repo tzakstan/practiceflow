@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="PracticeFlow icon">
+  <rect width="512" height="512" rx="112" fill="#46756C"/>
+  <circle cx="256" cy="256" r="168" fill="#FAF8F5" fill-opacity="0.12"/>
+  <path d="M256 132c-54 34-88 86-88 140 0 54 39 98 88 108 49-10 88-54 88-108 0-54-34-106-88-140z" fill="#FAF8F5"/>
+  <path d="M256 172v188M256 244c24-18 46-22 62-20M256 286c-22-16-42-20-58-18" stroke="#46756C" stroke-width="18" stroke-linecap="round" fill="none"/>
+</svg>

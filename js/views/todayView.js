@@ -1,0 +1,508 @@
+import { loadSettings } from '../config.js';
+import {
+  openBookSessionSheet,
+  openConvertEnquirySheet,
+  openEditSessionNotesSheet,
+  openMarkDoneSheet,
+  openMarkPaidSheet,
+  openNewEnquirySheet,
+  openUpdateEnquirySheet,
+} from '../components/sheets.js';
+import {
+  getFollowUpsDue,
+  getPendingPayments,
+  getTodaysSessions,
+  setState,
+  state,
+} from '../store.js';
+import {
+  buildWhatsAppUrl,
+  el,
+  fillTemplate,
+  formatINR,
+  formatReadableDate,
+  formatReadableTime,
+  formatShortDate,
+  svgIcon,
+  todayISO,
+} from '../utils.js';
+
+const WA_ICON = `
+  <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/>
+`;
+
+const CALENDAR_ICON = `
+  <rect x="3" y="4" width="18" height="18" rx="2" ry="2"/>
+  <line x1="16" y1="2" x2="16" y2="6"/>
+  <line x1="8" y1="2" x2="8" y2="6"/>
+  <line x1="3" y1="10" x2="21" y2="10"/>
+`;
+
+const FOLLOWUP_ICON = `
+  <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+`;
+
+const RUPEE_ICON = `
+  <path d="M6 3h12"/>
+  <path d="M6 8h12"/>
+  <path d="m6 13 8.5 8"/>
+  <path d="M6 13h3a4 4 0 0 0 0-8"/>
+`;
+
+const CHECK_ICON = `<polyline points="20 6 9 17 4 12"/>`;
+
+function scrollToSection(id) {
+  const target = document.getElementById(id);
+  if (target) {
+    target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+}
+
+function buildCategoryHeader({ variant, iconPath, title, subtitle, countLabel }) {
+  return el(
+    'div',
+    { className: `section-banner section-banner--${variant}` },
+    el(
+      'div',
+      { className: 'section-banner-left' },
+      el('div', { className: 'section-icon-badge', 'aria-hidden': 'true' }, svgIcon(iconPath, 18)),
+      el(
+        'div',
+        {},
+        el('h2', { className: 'section-banner-title' }, title),
+        el('p', { className: 'section-banner-sub' }, subtitle)
+      )
+    ),
+    el('span', { className: 'section-pill-count tabular' }, countLabel)
+  );
+}
+
+export function renderTodayView() {
+  if (state.isLoading) {
+    return el(
+      'div',
+      { className: 'card-stack' },
+      el('div', { className: 'skeleton-card' }),
+      el('div', { className: 'skeleton-card' }),
+      el('div', { className: 'skeleton-card' })
+    );
+  }
+
+  const today = todayISO();
+  const todaysSessions = getTodaysSessions();
+  const completedTodayCount = todaysSessions.filter((s) => s.Status === 'Done').length;
+  const followUpsDue = getFollowUpsDue();
+  const pendingPayments = getPendingPayments();
+  const pendingTotal = pendingPayments.reduce((sum, p) => sum + (Number(p.Amount) || 0), 0);
+  const templates = loadSettings().WHATSAPP_TEMPLATES;
+
+  const clientById = new Map(state.clients.map((c) => [c.Client_ID, c]));
+  const sessionById = new Map(state.sessions.map((s) => [s.Session_ID, s]));
+  const paymentBySessionId = new Map(state.payments.map((p) => [p.Session_ID, p]));
+
+  const root = el('div');
+
+  // Top Tappable Color-Coded Summary Tiles (each matches its category below)
+  root.appendChild(
+    el(
+      'section',
+      { className: 'stats-strip', 'aria-label': "Today's summary" },
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'stat-tile stat-tile--sessions',
+          onClick: () => scrollToSection('section-sessions'),
+        },
+        el(
+          'div',
+          { className: 'stat-tile-top' },
+          el('span', { className: 'stat-dot', 'aria-hidden': 'true' }),
+          el('span', { className: 'stat-label', style: 'margin:0;' }, 'Today')
+        ),
+        el('span', { className: 'stat-value tabular' }, String(todaysSessions.length)),
+        el('span', { className: 'stat-label' }, 'Sessions')
+      ),
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'stat-tile stat-tile--followups',
+          onClick: () => scrollToSection('section-followups'),
+        },
+        el(
+          'div',
+          { className: 'stat-tile-top' },
+          el('span', { className: 'stat-dot', 'aria-hidden': 'true' }),
+          el('span', { className: 'stat-label', style: 'margin:0;' }, 'Enquiries')
+        ),
+        el('span', { className: 'stat-value tabular' }, String(followUpsDue.length)),
+        el('span', { className: 'stat-label' }, 'Follow-ups')
+      ),
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'stat-tile stat-tile--payments',
+          onClick: () => scrollToSection('section-payments'),
+        },
+        el(
+          'div',
+          { className: 'stat-tile-top' },
+          el('span', { className: 'stat-dot', 'aria-hidden': 'true' }),
+          el('span', { className: 'stat-label', style: 'margin:0;' }, 'Fees')
+        ),
+        el('span', { className: 'stat-value tabular' }, formatINR(pendingTotal)),
+        el('span', { className: 'stat-label' }, 'Pending')
+      )
+    )
+  );
+
+  // =========================================================================
+  // Category 1: Today's Sessions (Sage Teal Theme)
+  // =========================================================================
+  const sessionsStack = el('div', { className: 'card-stack' });
+  if (!todaysSessions.length) {
+    sessionsStack.appendChild(
+      el(
+        'div',
+        { className: 'empty-card' },
+        el('p', { className: 'empty-title' }, 'A calm, open day'),
+        el('p', { className: 'empty-desc' }, 'No sessions scheduled for today yet.'),
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn--soft',
+            onClick: () => openBookSessionSheet(),
+          },
+          'Book a Session'
+        )
+      )
+    );
+  } else {
+    for (const ses of todaysSessions) {
+      const client = clientById.get(ses.Client_ID);
+      const payment = paymentBySessionId.get(ses.Session_ID);
+      const isDone = ses.Status === 'Done';
+      const timeLabel = formatReadableTime(ses.Time);
+      const feeAmount = payment ? payment.Amount : client?.Standard_Fee ?? 0;
+
+      const waMsg = fillTemplate(templates.reminder, {
+        name: ses.Client_Name,
+        date: formatReadableDate(ses.Date),
+        time: timeLabel,
+        mode: ses.Mode,
+      });
+      const waUrl = buildWhatsAppUrl(client?.Phone || '', waMsg);
+
+      sessionsStack.appendChild(
+        el(
+          'article',
+          { className: `card ${isDone ? 'card--done' : 'card--sessions'}` },
+          el(
+            'div',
+            { className: 'card-top' },
+            el(
+              'div',
+              {},
+              el('h3', { className: 'card-title' }, ses.Client_Name),
+              el(
+                'div',
+                { className: 'card-meta tabular' },
+                el('strong', {}, timeLabel),
+                el('span', {}, '·'),
+                el('span', { className: 'badge badge--sage' }, ses.Mode),
+                el('span', { className: 'badge badge--neutral tabular' }, formatINR(feeAmount))
+              )
+            ),
+            isDone
+              ? el(
+                  'span',
+                  { className: `badge ${payment?.Status === 'Paid' ? 'badge--success' : 'badge--warn'}` },
+                  payment?.Status === 'Paid' ? `Done · ${payment.Payment_Mode}` : 'Done · Pending'
+                )
+              : el('span', { className: 'badge badge--sage' }, 'Scheduled')
+          ),
+          el(
+            'div',
+            { className: 'card-actions' },
+            !isDone && waUrl
+              ? el(
+                  'a',
+                  {
+                    href: waUrl,
+                    target: '_blank',
+                    rel: 'noopener noreferrer',
+                    className: 'btn btn--wa btn--grow',
+                  },
+                  svgIcon(WA_ICON, 17),
+                  'WhatsApp Reminder'
+                )
+              : null,
+            !isDone
+              ? el(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'btn btn--primary btn--grow',
+                    onClick: () => openMarkDoneSheet(ses),
+                  },
+                  svgIcon(CHECK_ICON, 17),
+                  'Mark Done'
+                )
+              : el(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'btn btn--outline btn--grow',
+                    onClick: () => openEditSessionNotesSheet(ses),
+                  },
+                  ses.Session_Notes ? 'Edit Case Note' : 'Add Case Note'
+                ),
+            client
+              ? el(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'btn btn--soft',
+                    onClick: () =>
+                      setState({ activeTab: 'clients', selectedClientId: client.Client_ID }),
+                  },
+                  'History'
+                )
+              : null
+          )
+        )
+      );
+    }
+  }
+
+  const pctDone = todaysSessions.length
+    ? Math.round((completedTodayCount / todaysSessions.length) * 100)
+    : 0;
+
+  root.appendChild(
+    el(
+      'section',
+      { id: 'section-sessions', className: 'section-block' },
+      buildCategoryHeader({
+        variant: 'sessions',
+        iconPath: CALENDAR_ICON,
+        title: "Today's Sessions",
+        subtitle: 'Chronological schedule',
+        countLabel: `${todaysSessions.length} ${todaysSessions.length === 1 ? 'session' : 'sessions'}`,
+      }),
+      todaysSessions.length
+        ? el(
+            'div',
+            { className: 'progress-strip' },
+            el(
+              'div',
+              { className: 'progress-rail', role: 'progressbar', 'aria-valuenow': String(pctDone), 'aria-valuemin': '0', 'aria-valuemax': '100' },
+              el('div', { className: 'progress-fill', style: `width: ${pctDone}%;` })
+            ),
+            el('span', { className: 'progress-label tabular' }, `${completedTodayCount}/${todaysSessions.length} done`)
+          )
+        : null,
+      sessionsStack
+    )
+  );
+
+  // =========================================================================
+  // Category 2: Follow-ups Due (Warm Amber / Terracotta Theme)
+  // =========================================================================
+  const followUpStack = el('div', { className: 'card-stack' });
+  if (!followUpsDue.length) {
+    followUpStack.appendChild(
+      el(
+        'div',
+        { className: 'empty-card' },
+        el('p', { className: 'empty-title' }, 'All caught up on follow-ups'),
+        el('p', { className: 'empty-desc' }, 'Any new enquiries due today or overdue will appear here.'),
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn--warm',
+            onClick: () => openNewEnquirySheet(),
+          },
+          'Log Enquiry'
+        )
+      )
+    );
+  } else {
+    for (const enq of followUpsDue) {
+      const isOverdue = enq.FollowUp_Date < today;
+      const waMsg = fillTemplate(templates.followup, { name: enq.Name });
+      const waUrl = buildWhatsAppUrl(enq.Phone, waMsg);
+
+      followUpStack.appendChild(
+        el(
+          'article',
+          { className: `card ${isOverdue ? 'card--overdue' : 'card--highlight'}` },
+          el(
+            'div',
+            { className: 'card-top' },
+            el(
+              'div',
+              {},
+              el('h3', { className: 'card-title' }, enq.Name),
+              el(
+                'div',
+                { className: 'card-meta' },
+                el('span', {}, enq.Phone),
+                el('span', {}, '·'),
+                el('span', {}, `Due ${formatShortDate(enq.FollowUp_Date)}`)
+              )
+            ),
+            el(
+              'span',
+              { className: `badge ${isOverdue ? 'badge--alert' : 'badge--warn'}` },
+              isOverdue ? 'Overdue' : 'Due Today'
+            )
+          ),
+          enq.Brief_Concern ? el('p', { className: 'card-body-text' }, enq.Brief_Concern) : null,
+          el(
+            'div',
+            { className: 'card-actions' },
+            waUrl
+              ? el(
+                  'a',
+                  {
+                    href: waUrl,
+                    target: '_blank',
+                    rel: 'noopener noreferrer',
+                    className: 'btn btn--wa btn--grow',
+                  },
+                  svgIcon(WA_ICON, 17),
+                  'WhatsApp Follow-up'
+                )
+              : null,
+            el(
+              'button',
+              {
+                type: 'button',
+                className: 'btn btn--outline btn--grow',
+                onClick: () => openUpdateEnquirySheet(enq),
+              },
+              'Reschedule / Update'
+            ),
+            el(
+              'button',
+              {
+                type: 'button',
+                className: 'btn btn--warm',
+                onClick: () => openConvertEnquirySheet(enq),
+              },
+              'Convert'
+            )
+          )
+        )
+      );
+    }
+  }
+
+  root.appendChild(
+    el(
+      'section',
+      { id: 'section-followups', className: 'section-block' },
+      buildCategoryHeader({
+        variant: 'followups',
+        iconPath: FOLLOWUP_ICON,
+        title: 'Follow-ups Due',
+        subtitle: 'Warm enquiry check-ins',
+        countLabel: `${followUpsDue.length} due`,
+      }),
+      followUpStack
+    )
+  );
+
+  // =========================================================================
+  // Category 3: Pending Payments (Muted Plum Theme, INR ₹)
+  // =========================================================================
+  const paymentsStack = el('div', { className: 'card-stack' });
+  if (!pendingPayments.length) {
+    paymentsStack.appendChild(
+      el(
+        'div',
+        { className: 'empty-card' },
+        el('p', { className: 'empty-title' }, 'No pending fees'),
+        el('p', { className: 'empty-desc' }, 'Completed sessions awaiting INR settlement appear here.')
+      )
+    );
+  } else {
+    for (const pay of pendingPayments) {
+      const client = clientById.get(pay.Client_ID);
+      const ses = sessionById.get(pay.Session_ID);
+      const dateLabel = ses ? formatShortDate(ses.Date) : 'Recent session';
+      const waMsg = fillTemplate(templates.feeReminder, {
+        name: pay.Client_Name,
+        amount: formatINR(pay.Amount),
+        date: dateLabel,
+      });
+      const waUrl = buildWhatsAppUrl(client?.Phone || '', waMsg);
+
+      paymentsStack.appendChild(
+        el(
+          'article',
+          { className: 'card card--payments' },
+          el(
+            'div',
+            { className: 'card-top' },
+            el(
+              'div',
+              {},
+              el('h3', { className: 'card-title' }, pay.Client_Name),
+              el('div', { className: 'card-meta' }, `Session: ${dateLabel}`)
+            ),
+            el('span', { className: 'badge badge--plum tabular' }, formatINR(pay.Amount))
+          ),
+          el(
+            'div',
+            { className: 'card-actions' },
+            el(
+              'button',
+              {
+                type: 'button',
+                className: 'btn btn--primary btn--grow',
+                onClick: () => openMarkPaidSheet(pay),
+              },
+              'Mark Paid (UPI / Cash / Bank)'
+            ),
+            waUrl
+              ? el(
+                  'a',
+                  {
+                    href: waUrl,
+                    target: '_blank',
+                    rel: 'noopener noreferrer',
+                    className: 'btn btn--wa',
+                  },
+                  svgIcon(WA_ICON, 17),
+                  'Remind'
+                )
+              : null
+          )
+        )
+      );
+    }
+  }
+
+  root.appendChild(
+    el(
+      'section',
+      { id: 'section-payments', className: 'section-block' },
+      buildCategoryHeader({
+        variant: 'payments',
+        iconPath: RUPEE_ICON,
+        title: 'Pending Payments',
+        subtitle: 'Session fees awaiting settlement',
+        countLabel: formatINR(pendingTotal),
+      }),
+      paymentsStack
+    )
+  );
+
+  return root;
+}

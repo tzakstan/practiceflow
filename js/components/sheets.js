@@ -1,0 +1,1018 @@
+import { testLiveConnection } from '../api.js';
+import { loadSettings, saveSettings } from '../config.js';
+import {
+  addEnquiry,
+  bookSession,
+  convertEnquiryToClient,
+  markPaymentPaid,
+  markSessionDone,
+  refreshFromBackend,
+  resetDemoData,
+  state,
+  updateClient,
+  updateEnquiry,
+  updateSessionNotes,
+} from '../store.js';
+import {
+  addDaysISO,
+  el,
+  formatDateTime,
+  formatINR,
+  hashPin,
+  parseFeeINR,
+  svgIcon,
+  todayISO,
+} from '../utils.js';
+
+const USER_PLUS_ICON = `
+  <path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/>
+  <circle cx="8.5" cy="7" r="4"/>
+  <line x1="20" y1="8" x2="20" y2="14"/>
+  <line x1="23" y1="11" x2="17" y2="11"/>
+`;
+
+const CALENDAR_PLUS_ICON = `
+  <rect x="3" y="4" width="18" height="18" rx="2" ry="2"/>
+  <line x1="16" y1="2" x2="16" y2="6"/>
+  <line x1="8" y1="2" x2="8" y2="6"/>
+  <line x1="3" y1="10" x2="21" y2="10"/>
+  <line x1="12" y1="14" x2="12" y2="18"/>
+  <line x1="10" y1="16" x2="14" y2="16"/>
+`;
+
+let toastTimer = null;
+
+export function showToast(message, { isError = false } = {}) {
+  const container = document.getElementById('toast-container');
+  container.replaceChildren(
+    el('div', { className: `toast ${isError ? 'toast--error' : ''}` }, message)
+  );
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    container.replaceChildren();
+  }, 2800);
+}
+
+const sheetRoot = document.getElementById('sheet-root');
+const sheetBackdrop = document.getElementById('sheet-backdrop');
+const sheetPanel = document.getElementById('sheet-panel');
+const sheetTitle = document.getElementById('sheet-title');
+const sheetBody = document.getElementById('sheet-body');
+const sheetCloseBtn = document.getElementById('sheet-close-btn');
+
+export function closeSheet() {
+  sheetRoot.hidden = true;
+  sheetBody.replaceChildren();
+}
+
+export function openSheet(title, contentNode) {
+  sheetTitle.textContent = title;
+  sheetBody.replaceChildren(contentNode);
+  sheetRoot.hidden = false;
+  sheetPanel.focus();
+}
+
+sheetBackdrop.addEventListener('click', closeSheet);
+sheetCloseBtn.addEventListener('click', closeSheet);
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !sheetRoot.hidden) {
+    closeSheet();
+  }
+});
+
+// ==========================================================================
+// Helper: Reusable Flexible INR Fee Input + Quick Presets
+// ==========================================================================
+
+function createFlexibleFeeField({ label, helper, initialFee }) {
+  const presets = loadSettings().FEE_PRESETS;
+  const input = el('input', {
+    type: 'number',
+    inputMode: 'numeric',
+    min: '0',
+    step: '50',
+    className: 'input tabular',
+    placeholder: 'e.g. 1500',
+    value: initialFee !== undefined && initialFee !== null ? String(initialFee) : '',
+  });
+
+  const errorNode = el('span', { className: 'field-error', hidden: true });
+
+  const presetRow = el(
+    'div',
+    { className: 'fee-presets' },
+    ...presets.map((amt) =>
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'chip-btn tabular',
+          onClick: () => {
+            input.value = String(amt);
+            errorNode.hidden = true;
+          },
+        },
+        formatINR(amt)
+      )
+    )
+  );
+
+  const wrapper = el(
+    'div',
+    { className: 'field' },
+    el('label', { className: 'field-label' }, label),
+    input,
+    presetRow,
+    helper ? el('span', { className: 'field-helper' }, helper) : null,
+    errorNode
+  );
+
+  return {
+    wrapper,
+    input,
+    setValue(val) {
+      input.value = val !== undefined && val !== null ? String(val) : '';
+    },
+    getValue() {
+      return parseFeeINR(input.value, 0);
+    },
+    validateRequired() {
+      if (input.value.trim() === '' || Number(input.value) < 0) {
+        errorNode.textContent = 'Enter a fee amount in INR (0 for pro-bono).';
+        errorNode.hidden = false;
+        return false;
+      }
+      errorNode.hidden = true;
+      return true;
+    },
+  };
+}
+
+// ==========================================================================
+// 1. Universal Quick-Add (+)
+// ==========================================================================
+
+export function openQuickAddSheet({ preselectedClientId } = {}) {
+  const content = el(
+    'div',
+    { className: 'choice-grid' },
+    el(
+      'button',
+      {
+        type: 'button',
+        className: 'choice-card',
+        onClick: () => openNewEnquirySheet(),
+      },
+      el('div', { className: 'choice-icon' }, svgIcon(USER_PLUS_ICON, 22)),
+      el(
+        'div',
+        {},
+        el('span', { className: 'choice-title' }, 'New Enquiry'),
+        el('span', { className: 'choice-desc' }, 'Log a prospect & set follow-up reminder')
+      )
+    ),
+    el(
+      'button',
+      {
+        type: 'button',
+        className: 'choice-card',
+        onClick: () => openBookSessionSheet({ preselectedClientId }),
+      },
+      el('div', { className: 'choice-icon' }, svgIcon(CALENDAR_PLUS_ICON, 22)),
+      el(
+        'div',
+        {},
+        el('span', { className: 'choice-title' }, 'Book Session'),
+        el('span', { className: 'choice-desc' }, 'Schedule a session with custom INR fee')
+      )
+    )
+  );
+
+  openSheet('Quick Add', content);
+}
+
+// ==========================================================================
+// 2. New Enquiry Form (3 taps from anywhere)
+// ==========================================================================
+
+export function openNewEnquirySheet() {
+  const nameInput = el('input', {
+    type: 'text',
+    className: 'input',
+    placeholder: 'Client or caller name',
+    required: true,
+  });
+  const phoneInput = el('input', {
+    type: 'tel',
+    inputMode: 'tel',
+    className: 'input',
+    placeholder: '10-digit mobile (e.g. 9820411290)',
+    required: true,
+  });
+  const concernInput = el('textarea', {
+    className: 'textarea',
+    placeholder: 'Brief concern or preferred timings...',
+  });
+  const followUpInput = el('input', {
+    type: 'date',
+    className: 'input',
+    value: addDaysISO(1),
+  });
+  const errorNode = el('p', { className: 'field-error', hidden: true });
+  const submitBtn = el('button', { type: 'submit', className: 'btn btn--primary btn--full' }, 'Save Enquiry');
+
+  const form = el(
+    'form',
+    {
+      className: 'form-stack',
+      onSubmit: async (e) => {
+        e.preventDefault();
+        if (!nameInput.value.trim() || !phoneInput.value.trim()) {
+          errorNode.textContent = 'Please enter both name and phone number.';
+          errorNode.hidden = false;
+          return;
+        }
+        submitBtn.disabled = true;
+        submitBtn.textContent = 'Saving...';
+        await addEnquiry({
+          name: nameInput.value,
+          phone: phoneInput.value,
+          briefConcern: concernInput.value,
+          followUpDate: followUpInput.value,
+        });
+        closeSheet();
+        showToast('Enquiry saved');
+      },
+    },
+    el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Name'), nameInput),
+    el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Phone (WhatsApp)'), phoneInput),
+    el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Brief Concern'), concernInput),
+    el(
+      'div',
+      { className: 'field' },
+      el('label', { className: 'field-label' }, 'Follow-up Date'),
+      followUpInput,
+      el('span', { className: 'field-helper' }, 'Defaults to tomorrow so nothing slips through.')
+    ),
+    errorNode,
+    submitBtn
+  );
+
+  openSheet('New Enquiry', form);
+}
+
+// ==========================================================================
+// 3. Book Session Form (Auto-fills Standard_Fee, keeps INR fee editable)
+// ==========================================================================
+
+export function openBookSessionSheet({ preselectedClientId } = {}) {
+  const activeClients = state.clients.filter((c) => c.Status !== 'Completed');
+  const clientList = activeClients.length ? activeClients : state.clients;
+
+  if (!clientList.length) {
+    const empty = el(
+      'div',
+      { className: 'empty-card' },
+      el('p', { className: 'empty-title' }, 'No clients added yet'),
+      el('p', { className: 'empty-desc' }, 'Log an enquiry and convert them to a client first.'),
+      el(
+        'button',
+        { type: 'button', className: 'btn btn--primary', onClick: () => openNewEnquirySheet() },
+        'Add New Enquiry'
+      )
+    );
+    openSheet('Book Session', empty);
+    return;
+  }
+
+  const initialClient =
+    clientList.find((c) => c.Client_ID === preselectedClientId) || clientList[0];
+
+  const clientSelect = el(
+    'select',
+    { className: 'select' },
+    ...clientList.map((c) =>
+      el(
+        'option',
+        { value: c.Client_ID, selected: c.Client_ID === initialClient.Client_ID },
+        `${c.Name} (${formatINR(c.Standard_Fee || 0)})`
+      )
+    )
+  );
+
+  const dateInput = el('input', { type: 'date', className: 'input', value: todayISO() });
+  const timeInput = el('input', { type: 'time', className: 'input', value: '16:30' });
+
+  let selectedMode = 'Online';
+  const btnOnline = el('button', { type: 'button', className: 'seg-btn is-active' }, 'Online');
+  const btnInPerson = el('button', { type: 'button', className: 'seg-btn' }, 'In-Person');
+
+  function setMode(mode) {
+    selectedMode = mode;
+    btnOnline.classList.toggle('is-active', mode === 'Online');
+    btnInPerson.classList.toggle('is-active', mode === 'In-Person');
+  }
+  btnOnline.addEventListener('click', () => setMode('Online'));
+  btnInPerson.addEventListener('click', () => setMode('In-Person'));
+
+  const feeField = createFlexibleFeeField({
+    label: 'Session Fee (INR ₹)',
+    helper: 'Auto-filled from client profile — adjust freely for this session.',
+    initialFee: initialClient.Standard_Fee ?? 1500,
+  });
+
+  clientSelect.addEventListener('change', () => {
+    const found = clientList.find((c) => c.Client_ID === clientSelect.value);
+    if (found) feeField.setValue(found.Standard_Fee ?? 0);
+  });
+
+  const submitBtn = el('button', { type: 'submit', className: 'btn btn--primary btn--full' }, 'Confirm Session');
+
+  const form = el(
+    'form',
+    {
+      className: 'form-stack',
+      onSubmit: async (e) => {
+        e.preventDefault();
+        if (!feeField.validateRequired()) return;
+        submitBtn.disabled = true;
+        submitBtn.textContent = 'Booking...';
+        await bookSession({
+          clientId: clientSelect.value,
+          date: dateInput.value,
+          time: timeInput.value,
+          mode: selectedMode,
+          feeAmount: feeField.getValue(),
+        });
+        closeSheet();
+        showToast('Session booked');
+      },
+    },
+    el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Client'), clientSelect),
+    el(
+      'div',
+      { className: 'field-row' },
+      el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Date'), dateInput),
+      el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Time'), timeInput)
+    ),
+    el(
+      'div',
+      { className: 'field' },
+      el('label', { className: 'field-label' }, 'Session Mode'),
+      el('div', { className: 'segmented' }, btnOnline, btnInPerson)
+    ),
+    feeField.wrapper,
+    submitBtn
+  );
+
+  openSheet('Book Session', form);
+}
+
+// ==========================================================================
+// 4. The "Mark Done" Micro-Interaction (Fee Status + Flexible ₹ + Dictation Note)
+// ==========================================================================
+
+export function openMarkDoneSheet(session) {
+  const client = state.clients.find((c) => c.Client_ID === session.Client_ID);
+  const linkedPayment = state.payments.find((p) => p.Session_ID === session.Session_ID);
+  const initialFee = linkedPayment ? linkedPayment.Amount : client?.Standard_Fee ?? 1500;
+
+  let paymentChoice =
+    linkedPayment?.Status === 'Paid' && linkedPayment.Payment_Mode
+      ? linkedPayment.Payment_Mode
+      : 'UPI';
+
+  const feeField = createFlexibleFeeField({
+    label: 'Session Fee Amount (INR ₹)',
+    helper: 'Edit if you agreed a different fee for this session.',
+    initialFee,
+  });
+
+  const options = [
+    { value: 'UPI', label: 'Paid - UPI' },
+    { value: 'Cash', label: 'Paid - Cash' },
+    { value: 'Bank', label: 'Paid - Bank' },
+    { value: 'Pending', label: 'Mark Pending', pendingStyle: true },
+  ];
+
+  const optionBtns = options.map((opt) => {
+    const btn = el(
+      'button',
+      {
+        type: 'button',
+        className: `pay-option ${opt.pendingStyle ? 'pay-option--pending' : ''} ${
+          paymentChoice === opt.value ? 'is-selected' : ''
+        }`,
+        onClick: () => {
+          paymentChoice = opt.value;
+          optionBtns.forEach((b, idx) => {
+            b.classList.toggle('is-selected', options[idx].value === paymentChoice);
+          });
+        },
+      },
+      opt.label
+    );
+    return btn;
+  });
+
+  const notesInput = el('textarea', {
+    className: 'textarea textarea--dictation',
+    placeholder: 'Tap your phone mic to dictate key themes, reflections, or observations...',
+    value: session.Session_Notes || '',
+  });
+  notesInput.value = session.Session_Notes || '';
+
+  const nextStepsInput = el('textarea', {
+    className: 'textarea',
+    placeholder: 'Optional homework, grounding exercise, or next session plan...',
+    value: session.Next_Steps || '',
+  });
+  nextStepsInput.value = session.Next_Steps || '';
+
+  const saveBtn = el('button', { type: 'submit', className: 'btn btn--primary btn--full' }, 'Complete Session');
+
+  const form = el(
+    'form',
+    {
+      className: 'form-stack',
+      onSubmit: async (e) => {
+        e.preventDefault();
+        if (!feeField.validateRequired()) return;
+        saveBtn.disabled = true;
+        saveBtn.textContent = 'Saving...';
+        await markSessionDone(session.Session_ID, {
+          paymentChoice,
+          amount: feeField.getValue(),
+          sessionNotes: notesInput.value,
+          nextSteps: nextStepsInput.value,
+        });
+        closeSheet();
+        showToast(
+          paymentChoice === 'Pending'
+            ? 'Session done · Fee marked pending'
+            : `Session done · Paid via ${paymentChoice}`
+        );
+      },
+    },
+    el(
+      'div',
+      { className: 'card', style: 'background: var(--bg-canvas);' },
+      el('strong', {}, session.Client_Name),
+      el('div', { className: 'card-meta' }, `${formatDateTime(session.Date, session.Time)} · ${session.Mode}`)
+    ),
+    feeField.wrapper,
+    el(
+      'div',
+      { className: 'field' },
+      el('label', { className: 'field-label' }, 'Fee Status'),
+      el('div', { className: 'payment-choice-grid' }, ...optionBtns)
+    ),
+    el(
+      'div',
+      { className: 'field' },
+      el('label', { className: 'field-label' }, 'Quick Session Note (Optional)'),
+      notesInput
+    ),
+    el(
+      'div',
+      { className: 'field' },
+      el('label', { className: 'field-label' }, 'Next Steps (Optional)'),
+      nextStepsInput
+    ),
+    saveBtn
+  );
+
+  openSheet('Complete Session', form);
+}
+
+// ==========================================================================
+// 5. Convert Enquiry -> Client (with flexible client Standard_Fee + instant book)
+// ==========================================================================
+
+export function openConvertEnquirySheet(enquiry) {
+  const ageGenderInput = el('input', {
+    type: 'text',
+    className: 'input',
+    placeholder: 'e.g. 28 / Female (optional)',
+  });
+
+  const intakeInput = el('textarea', {
+    className: 'textarea',
+    placeholder: 'Intake summary...',
+  });
+  intakeInput.value = enquiry.Brief_Concern || '';
+
+  const feeField = createFlexibleFeeField({
+    label: "Client's Standard Fee (INR ₹)",
+    helper: 'Each client can have their own agreed rate or sliding-scale fee.',
+    initialFee: 1500,
+  });
+
+  const bookAfterBtn = el(
+    'button',
+    { type: 'button', className: 'btn btn--primary btn--full' },
+    'Convert & Book First Session'
+  );
+  const saveOnlyBtn = el(
+    'button',
+    { type: 'button', className: 'btn btn--outline btn--full' },
+    'Convert to Client Only'
+  );
+
+  async function handleConvert(openBookingAfter) {
+    if (!feeField.validateRequired()) return;
+    bookAfterBtn.disabled = true;
+    saveOnlyBtn.disabled = true;
+    const res = await convertEnquiryToClient(enquiry.Enquiry_ID, {
+      standardFee: feeField.getValue(),
+      ageGender: ageGenderInput.value,
+      intakeSummary: intakeInput.value,
+    });
+    closeSheet();
+    showToast(`${enquiry.Name} added to Clients`);
+    if (openBookingAfter && res.client) {
+      openBookSessionSheet({ preselectedClientId: res.client.Client_ID });
+    }
+  }
+
+  bookAfterBtn.addEventListener('click', () => handleConvert(true));
+  saveOnlyBtn.addEventListener('click', () => handleConvert(false));
+
+  const body = el(
+    'div',
+    { className: 'form-stack' },
+    el(
+      'div',
+      { className: 'card', style: 'background: var(--bg-canvas);' },
+      el('strong', {}, enquiry.Name),
+      el('div', { className: 'card-meta' }, enquiry.Phone)
+    ),
+    feeField.wrapper,
+    el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Age / Gender (Optional)'), ageGenderInput),
+    el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Intake Summary'), intakeInput),
+    bookAfterBtn,
+    saveOnlyBtn
+  );
+
+  openSheet('Convert to Client', body);
+}
+
+// ==========================================================================
+// 6. Reschedule / Update Enquiry
+// ==========================================================================
+
+export function openUpdateEnquirySheet(enquiry) {
+  let status = enquiry.Status || 'New';
+  const statuses = ['New', 'Contacted', 'Closed'];
+
+  const statusBtns = statuses.map((s) =>
+    el(
+      'button',
+      {
+        type: 'button',
+        className: `seg-btn ${status === s ? 'is-active' : ''}`,
+        onClick: () => {
+          status = s;
+          statusBtns.forEach((b, idx) => b.classList.toggle('is-active', statuses[idx] === status));
+        },
+      },
+      s
+    )
+  );
+
+  const followUpInput = el('input', {
+    type: 'date',
+    className: 'input',
+    value: enquiry.FollowUp_Date || addDaysISO(1),
+  });
+
+  const quickDates = el(
+    'div',
+    { className: 'fee-presets' },
+    ...[
+      { label: 'Tomorrow', days: 1 },
+      { label: 'In 3 days', days: 3 },
+      { label: 'Next week', days: 7 },
+    ].map((d) =>
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'chip-btn',
+          onClick: () => {
+            followUpInput.value = addDaysISO(d.days);
+          },
+        },
+        d.label
+      )
+    )
+  );
+
+  const notesInput = el('textarea', {
+    className: 'textarea',
+    placeholder: 'Call outcome or notes...',
+  });
+  notesInput.value = enquiry.Notes || '';
+
+  const saveBtn = el('button', { type: 'submit', className: 'btn btn--primary btn--full' }, 'Save Update');
+
+  const form = el(
+    'form',
+    {
+      className: 'form-stack',
+      onSubmit: async (e) => {
+        e.preventDefault();
+        saveBtn.disabled = true;
+        await updateEnquiry(enquiry.Enquiry_ID, {
+          Status: status,
+          FollowUp_Date: followUpInput.value,
+          Notes: notesInput.value.trim(),
+        });
+        closeSheet();
+        showToast('Enquiry updated');
+      },
+    },
+    el('strong', {}, enquiry.Name),
+    el(
+      'div',
+      { className: 'field' },
+      el('label', { className: 'field-label' }, 'Status'),
+      el('div', { className: 'segmented segmented--3' }, ...statusBtns)
+    ),
+    el(
+      'div',
+      { className: 'field' },
+      el('label', { className: 'field-label' }, 'Next Follow-up Date'),
+      followUpInput,
+      quickDates
+    ),
+    el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Notes'), notesInput),
+    saveBtn
+  );
+
+  openSheet('Update Enquiry', form);
+}
+
+// ==========================================================================
+// 7. Mark Payment Paid Sheet (1-tap mode + flexible INR confirmation)
+// ==========================================================================
+
+export function openMarkPaidSheet(payment) {
+  const feeField = createFlexibleFeeField({
+    label: 'Amount Received (INR ₹)',
+    helper: 'Confirm or adjust if partial/custom fee was received.',
+    initialFee: payment.Amount,
+  });
+
+  async function settle(mode) {
+    if (!feeField.validateRequired()) return;
+    await markPaymentPaid(payment.Payment_ID, mode, feeField.getValue());
+    closeSheet();
+    showToast(`Marked paid (${formatINR(feeField.getValue())} via ${mode})`);
+  }
+
+  const body = el(
+    'div',
+    { className: 'form-stack' },
+    el(
+      'div',
+      { className: 'card', style: 'background: var(--bg-canvas);' },
+      el('strong', {}, payment.Client_Name),
+      el('div', { className: 'card-meta tabular' }, `Pending: ${formatINR(payment.Amount)}`)
+    ),
+    feeField.wrapper,
+    el(
+      'div',
+      { className: 'field' },
+      el('label', { className: 'field-label' }, 'Tap Payment Mode to Mark Paid'),
+      el(
+        'div',
+        { className: 'segmented segmented--3' },
+        el('button', { type: 'button', className: 'btn btn--primary', onClick: () => settle('UPI') }, 'UPI'),
+        el('button', { type: 'button', className: 'btn btn--soft', onClick: () => settle('Cash') }, 'Cash'),
+        el('button', { type: 'button', className: 'btn btn--outline', onClick: () => settle('Bank') }, 'Bank')
+      )
+    )
+  );
+
+  openSheet('Mark Fee Paid', body);
+}
+
+// ==========================================================================
+// 8. Edit Client Profile & Edit Session Notes
+// ==========================================================================
+
+export function openEditClientSheet(client) {
+  let status = client.Status || 'Active';
+  const statuses = ['Active', 'Paused', 'Completed'];
+
+  const statusBtns = statuses.map((s) =>
+    el(
+      'button',
+      {
+        type: 'button',
+        className: `seg-btn ${status === s ? 'is-active' : ''}`,
+        onClick: () => {
+          status = s;
+          statusBtns.forEach((b, idx) => b.classList.toggle('is-active', statuses[idx] === status));
+        },
+      },
+      s
+    )
+  );
+
+  const ageGenderInput = el('input', {
+    type: 'text',
+    className: 'input',
+    value: client.Age_Gender || '',
+    placeholder: 'e.g. 29 / Female',
+  });
+
+  const feeField = createFlexibleFeeField({
+    label: 'Standard Session Fee (INR ₹)',
+    helper: 'Used to pre-fill new bookings for this client.',
+    initialFee: client.Standard_Fee ?? 0,
+  });
+
+  const intakeInput = el('textarea', {
+    className: 'textarea textarea--dictation',
+    placeholder: 'Intake background, therapeutic goals, key context...',
+  });
+  intakeInput.value = client.Intake_Summary || '';
+
+  const saveBtn = el('button', { type: 'submit', className: 'btn btn--primary btn--full' }, 'Save Profile');
+
+  const form = el(
+    'form',
+    {
+      className: 'form-stack',
+      onSubmit: async (e) => {
+        e.preventDefault();
+        if (!feeField.validateRequired()) return;
+        saveBtn.disabled = true;
+        await updateClient(client.Client_ID, {
+          Status: status,
+          Age_Gender: ageGenderInput.value.trim(),
+          Standard_Fee: feeField.getValue(),
+          Intake_Summary: intakeInput.value.trim(),
+        });
+        closeSheet();
+        showToast('Client profile updated');
+      },
+    },
+    el(
+      'div',
+      { className: 'field' },
+      el('label', { className: 'field-label' }, 'Status'),
+      el('div', { className: 'segmented segmented--3' }, ...statusBtns)
+    ),
+    feeField.wrapper,
+    el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Age / Gender'), ageGenderInput),
+    el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Intake Summary'), intakeInput),
+    saveBtn
+  );
+
+  openSheet(`Edit ${client.Name}`, form);
+}
+
+export function openEditSessionNotesSheet(session) {
+  const notesInput = el('textarea', {
+    className: 'textarea textarea--dictation',
+    placeholder: 'Tap your keyboard mic to dictate session notes...',
+  });
+  notesInput.value = session.Session_Notes || '';
+
+  const nextInput = el('textarea', {
+    className: 'textarea',
+    placeholder: 'Next steps or client reflections...',
+  });
+  nextInput.value = session.Next_Steps || '';
+
+  const saveBtn = el('button', { type: 'submit', className: 'btn btn--primary btn--full' }, 'Save Notes');
+
+  const form = el(
+    'form',
+    {
+      className: 'form-stack',
+      onSubmit: async (e) => {
+        e.preventDefault();
+        saveBtn.disabled = true;
+        await updateSessionNotes(session.Session_ID, {
+          sessionNotes: notesInput.value,
+          nextSteps: nextInput.value,
+        });
+        closeSheet();
+        showToast('Session notes saved');
+      },
+    },
+    el(
+      'div',
+      { className: 'card', style: 'background: var(--bg-canvas);' },
+      el('strong', {}, session.Client_Name),
+      el('div', { className: 'card-meta' }, `${formatDateTime(session.Date, session.Time)} · ${session.Mode}`)
+    ),
+    el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Session Notes'), notesInput),
+    el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Next Steps'), nextInput),
+    saveBtn
+  );
+
+  openSheet('Case Note', form);
+}
+
+// ==========================================================================
+// 9. Settings Sheet (Mock/Live Toggle, Apps Script URL, PIN, WhatsApp Templates)
+// ==========================================================================
+
+export function openSettingsSheet() {
+  const cfg = loadSettings();
+  let useMock = cfg.USE_MOCK_DATA;
+
+  const btnMock = el('button', { type: 'button', className: `seg-btn ${useMock ? 'is-active' : ''}` }, 'Demo (Mock Data)');
+  const btnLive = el('button', { type: 'button', className: `seg-btn ${!useMock ? 'is-active' : ''}` }, 'Live Google Sheets');
+
+  function updateModeButtons() {
+    btnMock.classList.toggle('is-active', useMock);
+    btnLive.classList.toggle('is-active', !useMock);
+  }
+  btnMock.addEventListener('click', () => {
+    useMock = true;
+    updateModeButtons();
+  });
+  btnLive.addEventListener('click', () => {
+    useMock = false;
+    updateModeButtons();
+  });
+
+  const urlInput = el('input', {
+    type: 'url',
+    className: 'input',
+    placeholder: 'https://script.google.com/macros/s/.../exec',
+    value: cfg.APPS_SCRIPT_URL || '',
+  });
+
+  const tokenInput = el('input', {
+    type: 'password',
+    className: 'input',
+    placeholder: 'Shared secret token from Code.gs',
+    value: cfg.API_SECRET_TOKEN || '',
+  });
+
+  const newPinInput = el('input', {
+    type: 'password',
+    inputMode: 'numeric',
+    maxLength: 4,
+    className: 'input tabular',
+    placeholder: 'Leave blank to keep current PIN',
+  });
+
+  const tplReminder = el('textarea', { className: 'textarea' });
+  tplReminder.value = cfg.WHATSAPP_TEMPLATES.reminder;
+
+  const tplFollowup = el('textarea', { className: 'textarea' });
+  tplFollowup.value = cfg.WHATSAPP_TEMPLATES.followup;
+
+  const tplFee = el('textarea', { className: 'textarea' });
+  tplFee.value = cfg.WHATSAPP_TEMPLATES.feeReminder;
+
+  const errorNode = el('p', { className: 'field-error', hidden: true });
+  const testStatusNode = el('p', {
+    className: 'field-helper',
+    style: 'font-weight: 600;',
+    hidden: true,
+  });
+
+  const testBtn = el(
+    'button',
+    {
+      type: 'button',
+      className: 'btn btn--soft btn--full',
+      onClick: async () => {
+        errorNode.hidden = true;
+        testStatusNode.hidden = true;
+        const urlVal = urlInput.value.trim();
+        const tokVal = tokenInput.value.trim();
+        if (!urlVal.startsWith('https://')) {
+          errorNode.textContent = 'Enter a valid HTTPS Web App URL before testing.';
+          errorNode.hidden = false;
+          return;
+        }
+        testBtn.disabled = true;
+        testBtn.textContent = 'Testing connection...';
+        try {
+          await testLiveConnection(urlVal, tokVal);
+          testStatusNode.style.color = 'var(--success-ink)';
+          testStatusNode.textContent = 'Connected! All 4 Google Sheet tabs verified.';
+          testStatusNode.hidden = false;
+        } catch (err) {
+          testStatusNode.style.color = 'var(--alert-ink)';
+          testStatusNode.textContent = err.message || 'Connection test failed.';
+          testStatusNode.hidden = false;
+        } finally {
+          testBtn.disabled = false;
+          testBtn.textContent = 'Test Google Sheets Connection';
+        }
+      },
+    },
+    'Test Google Sheets Connection'
+  );
+
+  const saveBtn = el('button', { type: 'submit', className: 'btn btn--primary btn--full' }, 'Save Settings');
+
+  const resetBtn = el(
+    'button',
+    {
+      type: 'button',
+      className: 'btn btn--outline btn--full',
+      onClick: async () => {
+        await resetDemoData();
+        closeSheet();
+        showToast('Demo data reset to defaults');
+      },
+    },
+    'Reset Sample Demo Data'
+  );
+
+  const form = el(
+    'form',
+    {
+      className: 'form-stack',
+      onSubmit: async (e) => {
+        e.preventDefault();
+        errorNode.hidden = true;
+
+        if (!useMock && !urlInput.value.trim().startsWith('https://')) {
+          errorNode.textContent = 'Enter a valid HTTPS Google Apps Script Web App URL for Live mode.';
+          errorNode.hidden = false;
+          return;
+        }
+
+        const pinVal = newPinInput.value.trim();
+        if (pinVal && !/^\d{4}$/.test(pinVal)) {
+          errorNode.textContent = 'Privacy PIN must be exactly 4 digits.';
+          errorNode.hidden = false;
+          return;
+        }
+
+        saveBtn.disabled = true;
+        saveBtn.textContent = 'Saving...';
+
+        const nextCfg = {
+          ...cfg,
+          USE_MOCK_DATA: useMock,
+          APPS_SCRIPT_URL: urlInput.value.trim(),
+          API_SECRET_TOKEN: tokenInput.value.trim(),
+          WHATSAPP_TEMPLATES: {
+            reminder: tplReminder.value.trim() || cfg.WHATSAPP_TEMPLATES.reminder,
+            followup: tplFollowup.value.trim() || cfg.WHATSAPP_TEMPLATES.followup,
+            feeReminder: tplFee.value.trim() || cfg.WHATSAPP_TEMPLATES.feeReminder,
+          },
+        };
+
+        if (pinVal) {
+          nextCfg.PIN_HASH = await hashPin(pinVal);
+        }
+
+        saveSettings(nextCfg);
+        closeSheet();
+        showToast('Settings saved');
+        await refreshFromBackend();
+      },
+    },
+    el(
+      'div',
+      { className: 'field' },
+      el('label', { className: 'field-label' }, 'Data Source'),
+      el('div', { className: 'segmented' }, btnMock, btnLive)
+    ),
+    el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Apps Script Web App URL'), urlInput),
+    el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'API Secret Token'), tokenInput),
+    testBtn,
+    testStatusNode,
+    el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Change 4-Digit Privacy PIN'), newPinInput),
+    el(
+      'div',
+      { className: 'field' },
+      el('label', { className: 'field-label' }, 'WhatsApp: Appointment Reminder'),
+      tplReminder,
+      el('span', { className: 'field-helper' }, 'Placeholders: {name}, {date}, {time}, {mode}')
+    ),
+    el(
+      'div',
+      { className: 'field' },
+      el('label', { className: 'field-label' }, 'WhatsApp: Enquiry Follow-up'),
+      tplFollowup
+    ),
+    el(
+      'div',
+      { className: 'field' },
+      el('label', { className: 'field-label' }, 'WhatsApp: Polite Fee Reminder'),
+      tplFee,
+      el('span', { className: 'field-helper' }, 'Placeholders: {name}, {amount}, {date}')
+    ),
+    errorNode,
+    saveBtn,
+    useMock ? resetBtn : null
+  );
+
+  openSheet('Practice Settings', form);
+}
