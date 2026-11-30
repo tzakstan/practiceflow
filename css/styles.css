@@ -1457,6 +1457,51 @@ a:focus-visible {
   background: var(--alert-ink);
 }
 
+/* ==========================================================================
+   Notification Card (MTEPS-inspired 5-state mobile prompt)
+   ========================================================================== */
+
+.notify-card {
+  background: var(--bg-canvas);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 13px 14px;
+}
+
+.notify-card--banner {
+  margin-top: 10px;
+  background: var(--bg-surface);
+  border-color: var(--cat-sessions-border);
+  box-shadow: var(--shadow-sm);
+}
+
+.notify-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+}
+
+.notify-icon {
+  width: 36px;
+  height: 36px;
+  flex-shrink: 0;
+  border-radius: 10px;
+  background: var(--bg-sage-soft);
+  color: var(--accent);
+  display: grid;
+  place-items: center;
+}
+
+.notify-icon--on {
+  background: var(--success-bg);
+  color: var(--success-ink);
+}
+
+.notify-icon--warn {
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

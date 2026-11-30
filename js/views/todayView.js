@@ -1,4 +1,5 @@
 import { loadSettings } from '../config.js';
+import { createNotificationCard } from '../notifications.js';
 import {
   openBookSessionSheet,
   openConvertEnquirySheet,
@@ -554,13 +555,12 @@ export function renderTodayView() {
         countLabel: formatINR(pendingTotal),
         isExpanded: paymentsExpanded,
       }),
-      el(
-        'div',
-        { id: 'panel-payments', className: 'section-panel', hidden: !paymentsExpanded },
-        paymentsStack
-      )
+      el('div', { id: 'panel-payments', className: 'section-panel', hidden: !paymentsExpanded }, paymentsStack)
     )
   );
+
+  // Subtle MTEPS-style reminder prompt at bottom of Today (auto-hides once enabled or dismissed)
+  root.appendChild(createNotificationCard({ mode: 'banner' }));
 
   return root;
 }

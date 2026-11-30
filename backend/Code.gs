@@ -83,7 +83,21 @@ var SCHEMA = {
   },
 };
 
+/**
+ * Optional Push Notifications Config (for closed-app phone reminders via Cloudflare Worker)
+ * Paste your deployed Cloudflare Worker URL below, save, then run `setupPushNotifications` once.
+ */
+var PUSH_WORKER_URL = '';
+var PUSH_RELAY_SECRET = '';
+var PUSH_SUBJECT_EMAIL = 'mailto:practiceflow@example.com';
+
 var SECRET_PROP_KEY = 'PRACTICEFLOW_API_TOKEN';
+var PUSH_SUB_SHEET = '_PushSubscriptions';
+var PROP_PUSH_WORKER = 'PRACTICEFLOW_PUSH_WORKER_URL';
+var PROP_PUSH_SECRET = 'PRACTICEFLOW_PUSH_RELAY_SECRET';
+var PROP_VAPID_PUB = 'PRACTICEFLOW_VAPID_PUBLIC_KEY';
+var PROP_VAPID_PRIV = 'PRACTICEFLOW_VAPID_PRIVATE_JWK';
+var PROP_SENT_MAP = 'PRACTICEFLOW_SENT_REMINDERS';
 
 /**
  * Creates the 4 database tabs if missing, applies calm sage headers,
@@ -184,13 +198,26 @@ function doGet(e) {
       var missingSheets = expectedSheets.filter(function (name) {
         return !ss.getSheetByName(name);
       });
+      var pushProps = PropertiesService.getScriptProperties();
       return jsonResponse_({
         ok: missingSheets.length === 0,
         sheetsReady: missingSheets.length === 0,
         missingSheets: missingSheets,
+        pushEnabled: Boolean(pushProps.getProperty(PROP_PUSH_WORKER) && pushProps.getProperty(PROP_VAPID_PUB)),
         error: missingSheets.length
           ? 'Missing tabs: ' + missingSheets.join(', ') + '. Run setupDatabase() in Apps Script.'
           : undefined,
+      });
+    }
+
+    if (action === 'pushConfig') {
+      var props = PropertiesService.getScriptProperties();
+      var worker = props.getProperty(PROP_PUSH_WORKER) || '';
+      var pub = props.getProperty(PROP_VAPID_PUB) || '';
+      return jsonResponse_({
+        ok: true,
+        enabled: Boolean(worker && pub),
+        publicKey: pub,
       });
     }
 
@@ -252,6 +279,28 @@ function doPost(e) {
       });
       SpreadsheetApp.flush();
       return jsonResponse_({ ok: true });
+    }
+
+    if (action === 'savePushSub') {
+      savePushSubscription_(ss, body.subscription || {});
+      SpreadsheetApp.flush();
+      return jsonResponse_({ ok: true });
+    }
+
+    if (action === 'removePushSub') {
+      removePushSubscription_(ss, body.endpoint || '');
+      SpreadsheetApp.flush();
+      return jsonResponse_({ ok: true });
+    }
+
+    if (action === 'testPush') {
+      var testRes = dispatchPushNotification_(ss, {
+        title: 'PracticeFlow Reminder Test',
+        body: 'Closed-app reminders are active on this phone.',
+        tag: 'practiceflow-test',
+        url: './',
+      });
+      return jsonResponse_({ ok: true, sent: testRes.sent || 0, failed: testRes.failed || 0 });
     }
 
     return jsonResponse_({ ok: false, error: 'Unknown POST action.' });
@@ -393,4 +442,280 @@ function jsonResponse_(payload) {
   return ContentService.createTextOutput(JSON.stringify(payload)).setMimeType(
     ContentService.MimeType.JSON
   );
+}
+
+// ---------------------------------------------------------------------------
+// Closed-App Web Push Notifications (Cloudflare Worker Relay + 15m Trigger)
+// ---------------------------------------------------------------------------
+
+/**
+ * One-time setup for closed-app phone notifications:
+ *   1. Paste your deployed Cloudflare Worker URL into PUSH_WORKER_URL above.
+ *   2. Save Code.gs, select `setupPushNotifications`, and click Run.
+ */
+function setupPushNotifications() {
+  var props = PropertiesService.getScriptProperties();
+  var workerUrl = (PUSH_WORKER_URL || props.getProperty(PROP_PUSH_WORKER) || '').replace(/\/+$/, '');
+  if (!workerUrl) {
+    throw new Error('Paste your Cloudflare Worker URL into PUSH_WORKER_URL at the top of Code.gs first.');
+  }
+
+  var relaySecret = PUSH_RELAY_SECRET || props.getProperty(PROP_PUSH_SECRET) || '';
+  props.setProperty(PROP_PUSH_WORKER, workerUrl);
+  if (relaySecret) {
+    props.setProperty(PROP_PUSH_SECRET, relaySecret);
+  }
+
+  // Generate VAPID keys via the Worker once if not already saved
+  if (!props.getProperty(PROP_VAPID_PUB) || !props.getProperty(PROP_VAPID_PRIV)) {
+    var headers = {};
+    if (relaySecret) headers['X-Relay-Secret'] = relaySecret;
+    var res = UrlFetchApp.fetch(workerUrl + '/generate-vapid', {
+      method: 'get',
+      headers: headers,
+      muteHttpExceptions: true,
+    });
+    if (res.getResponseCode() >= 400) {
+      throw new Error('Could not generate VAPID keys from Worker: HTTP ' + res.getResponseCode() + ' ' + res.getContentText());
+    }
+    var keys = JSON.parse(res.getContentText());
+    if (!keys.ok || !keys.publicKey || !keys.privateJwk) {
+      throw new Error('Invalid VAPID key response from Worker.');
+    }
+    props.setProperty(PROP_VAPID_PUB, keys.publicKey);
+    props.setProperty(PROP_VAPID_PRIV, JSON.stringify(keys.privateJwk));
+  }
+
+  // Ensure hidden _PushSubscriptions sheet exists
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  getOrCreatePushSheet_(ss);
+
+  // Install 15-minute time-driven trigger (replace any prior duplicates)
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    if (t.getHandlerFunction() === 'sendScheduledReminders') {
+      ScriptApp.deleteTrigger(t);
+    }
+  });
+  ScriptApp.newTrigger('sendScheduledReminders')
+    .timeBased()
+    .everyMinutes(15)
+    .create();
+
+  Logger.log('Push notifications ready! Trigger set to every 15 minutes.');
+}
+
+function getOrCreatePushSheet_(ss) {
+  var sheet = ss.getSheetByName(PUSH_SUB_SHEET);
+  if (!sheet) {
+    sheet = ss.insertSheet(PUSH_SUB_SHEET);
+    sheet.getRange(1, 1, 1, 5).setValues([
+      ['Endpoint', 'P256dh', 'Auth', 'Device_Label', 'Updated_At'],
+    ]);
+    sheet.setFrozenRows(1);
+    try {
+      sheet.hideSheet();
+    } catch (ignore) {}
+  }
+  return sheet;
+}
+
+function savePushSubscription_(ss, sub) {
+  var endpoint = String(sub.endpoint || '').trim();
+  var p256dh = String(sub.p256dh || '').trim();
+  var auth = String(sub.auth || '').trim();
+  if (!endpoint || !p256dh || !auth) {
+    throw new Error('Invalid push subscription payload.');
+  }
+
+  var sheet = getOrCreatePushSheet_(ss);
+  var lastRow = sheet.getLastRow();
+  var nowIso = new Date().toISOString();
+  var rowVals = [endpoint, p256dh, auth, String(sub.deviceLabel || 'Phone'), nowIso];
+
+  if (lastRow >= 2) {
+    var endpoints = sheet.getRange(2, 1, lastRow - 1, 1).getValues();
+    for (var i = 0; i < endpoints.length; i++) {
+      if (String(endpoints[i][0]).trim() === endpoint) {
+        sheet.getRange(i + 2, 1, 1, 5).setValues([rowVals]);
+        return;
+      }
+    }
+  }
+  sheet.getRange(Math.max(lastRow + 1, 2), 1, 1, 5).setValues([rowVals]);
+}
+
+function removePushSubscription_(ss, endpoint) {
+  var target = String(endpoint || '').trim();
+  if (!target) return;
+  var sheet = ss.getSheetByName(PUSH_SUB_SHEET);
+  if (!sheet) return;
+  var lastRow = sheet.getLastRow();
+  if (lastRow < 2) return;
+  var endpoints = sheet.getRange(2, 1, lastRow - 1, 1).getValues();
+  for (var i = endpoints.length - 1; i >= 0; i--) {
+    if (String(endpoints[i][0]).trim() === target) {
+      sheet.deleteRow(i + 2);
+    }
+  }
+}
+
+function readPushSubscriptions_(ss) {
+  var sheet = ss.getSheetByName(PUSH_SUB_SHEET);
+  if (!sheet) return [];
+  var lastRow = sheet.getLastRow();
+  if (lastRow < 2) return [];
+  var rows = sheet.getRange(2, 1, lastRow - 1, 5).getValues();
+  var subs = [];
+  for (var i = 0; i < rows.length; i++) {
+    if (!rows[i][0] || !rows[i][1] || !rows[i][2]) continue;
+    subs.push({
+      endpoint: String(rows[i][0]).trim(),
+      p256dh: String(rows[i][1]).trim(),
+      auth: String(rows[i][2]).trim(),
+    });
+  }
+  return subs;
+}
+
+function dispatchPushNotification_(ss, notification) {
+  var props = PropertiesService.getScriptProperties();
+  var workerUrl = (props.getProperty(PROP_PUSH_WORKER) || '').replace(/\/+$/, '');
+  var pubKey = props.getProperty(PROP_VAPID_PUB) || '';
+  var privRaw = props.getProperty(PROP_VAPID_PRIV) || '';
+  if (!workerUrl || !pubKey || !privRaw) {
+    throw new Error('Push Worker is not configured yet. Run setupPushNotifications() in Code.gs.');
+  }
+
+  var subs = readPushSubscriptions_(ss);
+  if (!subs.length) {
+    return { sent: 0, failed: 0 };
+  }
+
+  var headers = {};
+  var relaySecret = props.getProperty(PROP_PUSH_SECRET) || '';
+  if (relaySecret) headers['X-Relay-Secret'] = relaySecret;
+
+  var res = UrlFetchApp.fetch(workerUrl + '/push', {
+    method: 'post',
+    contentType: 'application/json',
+    headers: headers,
+    payload: JSON.stringify({
+      vapid: {
+        publicKey: pubKey,
+        privateJwk: JSON.parse(privRaw),
+        subject: PUSH_SUBJECT_EMAIL,
+      },
+      subscriptions: subs,
+      notification: notification,
+    }),
+    muteHttpExceptions: true,
+  });
+
+  if (res.getResponseCode() >= 400) {
+    throw new Error('Push relay returned HTTP ' + res.getResponseCode());
+  }
+
+  var parsed = JSON.parse(res.getContentText() || '{}');
+  if (Array.isArray(parsed.expiredEndpoints) && parsed.expiredEndpoints.length) {
+    parsed.expiredEndpoints.forEach(function (ep) {
+      removePushSubscription_(ss, ep);
+    });
+  }
+  return parsed;
+}
+
+/**
+ * Runs every 15 minutes via Apps Script trigger:
+ *   1. Sends a Morning Practice Brief once daily between 08:00 and 08:45.
+ *   2. Sends a 15-40 minute pre-session reminder for each scheduled session today.
+ */
+function sendScheduledReminders() {
+  var props = PropertiesService.getScriptProperties();
+  if (!props.getProperty(PROP_PUSH_WORKER) || !props.getProperty(PROP_VAPID_PUB)) return;
+
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!readPushSubscriptions_(ss).length) return;
+
+  var tz = ss.getSpreadsheetTimeZone();
+  var now = new Date();
+  var todayStr = Utilities.formatDate(now, tz, 'yyyy-MM-dd');
+  var hour = Number(Utilities.formatDate(now, tz, 'H'));
+  var minute = Number(Utilities.formatDate(now, tz, 'm'));
+  var nowMinutes = hour * 60 + minute;
+
+  var sentMap = {};
+  try {
+    sentMap = JSON.parse(props.getProperty(PROP_SENT_MAP) || '{}');
+  } catch (ignore) {}
+
+  // Prune keys not from today so ScriptProperties stays compact
+  var pruned = {};
+  Object.keys(sentMap).forEach(function (k) {
+    if (k.indexOf(todayStr) !== -1) pruned[k] = sentMap[k];
+  });
+  sentMap = pruned;
+
+  var sessions = readEntity_(ss, 'sessions');
+  var enquiries = readEntity_(ss, 'enquiries');
+  var payments = readEntity_(ss, 'payments');
+
+  var todaysScheduled = sessions.filter(function (s) {
+    return s.Date === todayStr && s.Status === 'Scheduled';
+  });
+
+  // 1. Morning Brief (8:00 AM - 8:45 AM)
+  var morningKey = 'morning:' + todayStr;
+  if (!sentMap[morningKey] && nowMinutes >= 8 * 60 && nowMinutes <= 8 * 60 + 45) {
+    var dueFollowUps = enquiries.filter(function (e) {
+      return (e.Status === 'New' || e.Status === 'Contacted') && e.FollowUp_Date && e.FollowUp_Date <= todayStr;
+    });
+    var pendingTotal = 0;
+    payments.forEach(function (p) {
+      if (p.Status === 'Pending') pendingTotal += Number(p.Amount) || 0;
+    });
+
+    if (todaysScheduled.length || dueFollowUps.length || pendingTotal > 0) {
+      var parts = [];
+      if (todaysScheduled.length) parts.push(todaysScheduled.length + ' session' + (todaysScheduled.length > 1 ? 's' : '') + ' today');
+      if (dueFollowUps.length) parts.push(dueFollowUps.length + ' follow-up' + (dueFollowUps.length > 1 ? 's' : '') + ' due');
+      if (pendingTotal > 0) parts.push('₹' + Math.round(pendingTotal).toLocaleString('en-IN') + ' pending');
+
+      dispatchPushNotification_(ss, {
+        title: 'Good morning — PracticeFlow',
+        body: parts.join(' · '),
+        tag: morningKey,
+        url: './',
+      });
+    }
+    sentMap[morningKey] = true;
+  }
+
+  // 2. Upcoming Session Alert (15 to 40 mins before session start)
+  todaysScheduled.forEach(function (ses) {
+    var m = String(ses.Time || '').match(/^(\d{1,2}):(\d{2})/);
+    if (!m) return;
+    var sesMinutes = Number(m[1]) * 60 + Number(m[2]);
+    var diff = sesMinutes - nowMinutes;
+    var sesKey = 'ses:' + ses.Session_ID + ':' + todayStr;
+    if (!sentMap[sesKey] && diff >= 15 && diff <= 40) {
+      dispatchPushNotification_(ss, {
+        title: 'Session in ~' + diff + ' mins: ' + ses.Client_Name,
+        body: formatTime12_(ses.Time) + ' · ' + (ses.Mode || 'Session'),
+        tag: sesKey,
+        url: './',
+      });
+      sentMap[sesKey] = true;
+    }
+  });
+
+  props.setProperty(PROP_SENT_MAP, JSON.stringify(sentMap));
+}
+
+function formatTime12_(time24) {
+  var m = String(time24 || '').match(/^(\d{1,2}):(\d{2})/);
+  if (!m) return String(time24 || '');
+  var h = Number(m[1]);
+  var suffix = h >= 12 ? 'PM' : 'AM';
+  h = h % 12 || 12;
+  return h + ':' + m[2] + ' ' + suffix;
 }

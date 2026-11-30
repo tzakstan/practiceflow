@@ -76,6 +76,22 @@ Because PracticeFlow uses zero build tools, you can deploy the `practiceflow/` f
 
 ---
 
+## Step 6: Enable Closed-App Phone Notifications (Free Cloudflare Worker)
+
+1. Sign in to [Cloudflare Dashboard](https://dash.cloudflare.com) → **Workers & Pages → Create → Create Worker**.
+2. Name it `practiceflow-push`, click **Deploy**, then click **Edit code**.
+3. Copy the entire contents of `backend/push-worker.js`, paste it into the Worker editor, and click **Deploy**.
+4. *(Optional extra security)* In the Worker's **Settings → Variables and Secrets**, add `RELAY_SECRET` (any random passphrase).
+5. Open your Google Sheet → **Extensions → Apps Script** (`Code.gs`):
+   - Make sure you have the latest `backend/Code.gs`.
+   - Near the top, paste your Worker URL into `PUSH_WORKER_URL` (e.g. `'https://practiceflow-push.<your-name>.workers.dev'`), and `PUSH_RELAY_SECRET` if you set one.
+   - Press **Ctrl + S**, select **`setupPushNotifications`** in the toolbar dropdown, and click **Run**.
+   - Click **Deploy → Manage deployments → Edit → New version → Deploy**.
+6. On your phone: open PracticeFlow (pinned to Home Screen on iPhone, or Chrome/PWA on Android) → open **Settings** → tap **Turn on notifications** → tap **Send me a test**.
+   - Once enabled, PracticeFlow sends a **Morning Practice Brief** (~8:00 AM) and **Upcoming Session Reminders** (~30 mins before each scheduled session) even when the app is closed!
+
+---
+
 ## Troubleshooting Live Sync
 - **Sign-in page / HTML error:** In Apps Script **Deploy → Manage deployments → Edit**, ensure **Execute as** is `Me` and **Who has access** is `Anyone`.
 - **Editing `Code.gs`:** Always deploy a **New version** under **Manage deployments** after changing `Code.gs`.

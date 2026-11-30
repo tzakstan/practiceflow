@@ -1,5 +1,6 @@
 import { testLiveConnection } from '../api.js';
 import { loadSettings, saveSettings } from '../config.js';
+import { createNotificationCard } from '../notifications.js';
 import {
   addEnquiry,
   bookSession,
@@ -1118,13 +1119,14 @@ export function openSettingsSheet() {
     ),
     errorNode,
     saveBtn,
+    el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Phone Notifications'), createNotificationCard({ mode: 'settings' })),
     refreshAllBtn,
     forceUpdateBtn,
     useMock ? resetBtn : null,
     el(
       'p',
       { className: 'field-helper', style: 'text-align: center; margin: 4px 0 0;' },
-      'PracticeFlow · Build v7'
+      'PracticeFlow · Build v8'
     )
   );
 

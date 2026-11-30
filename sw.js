@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'practiceflow-v7';
+const CACHE_VERSION = 'practiceflow-v8';
 const STATIC_CACHE = `${CACHE_VERSION}-static`;
 const RUNTIME_CACHE = `${CACHE_VERSION}-runtime`;
 
@@ -13,6 +13,7 @@ const APP_SHELL = [
   './js/mockData.js',
   './js/api.js',
   './js/store.js',
+  './js/notifications.js',
   './js/app.js',
   './js/components/privacyGate.js',
   './js/components/sheets.js',
@@ -56,10 +57,8 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
 
   const url = new URL(request.url);
-  // Never intercept cross-origin Google Apps Script / API calls
   if (url.origin !== self.location.origin) return;
 
-  // Navigation requests: network-first, falling back to cached index or offline.html
   if (request.mode === 'navigate' || request.headers.get('accept')?.includes('text/html')) {
     event.respondWith(
       fetch(request)
@@ -78,8 +77,6 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // App code & styles (.js, .css, manifest): network-first so updates appear immediately when online,
-  // while still launching offline from cache.
   if (url.pathname.match(/\.(js|css|json)$/i)) {
     event.respondWith(
       fetch(request.url, { cache: 'no-cache' })
@@ -95,7 +92,6 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Icons & static media: cache-first with background refresh
   event.respondWith(
     caches.match(request).then((cached) => {
       const networkFetch = fetch(request)
@@ -109,6 +105,59 @@ self.addEventListener('fetch', (event) => {
         .catch(() => cached);
 
       return cached || networkFetch;
+    })
+  );
+});
+
+// ==========================================================================
+// Closed-App Web Push Notifications (RFC 8291) & Notification Click Handling
+// ==========================================================================
+
+self.addEventListener('push', (event) => {
+  let payload = {
+    title: 'PracticeFlow Reminder',
+    body: 'You have an upcoming counselling task.',
+    tag: 'practiceflow-reminder',
+    url: './',
+  };
+
+  if (event.data) {
+    try {
+      const parsed = event.data.json();
+      payload = { ...payload, ...parsed };
+    } catch {
+      payload.body = event.data.text() || payload.body;
+    }
+  }
+
+  event.waitUntil(
+    self.registration.showNotification(payload.title, {
+      body: payload.body,
+      icon: './assets/icons/icon-192.png',
+      badge: './assets/icons/icon-192.png',
+      tag: payload.tag,
+      renotify: true,
+      vibrate: [120, 60, 120],
+      data: { url: payload.url || './' },
+    })
+  );
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const targetUrl = new URL(event.notification?.data?.url || './', self.registration.scope).href;
+
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
+      for (const client of clientList) {
+        if (client.url.startsWith(self.registration.scope) && 'focus' in client) {
+          return client.focus();
+        }
+      }
+      if (self.clients.openWindow) {
+        return self.clients.openWindow(targetUrl);
+      }
+      return undefined;
     })
   );
 });
