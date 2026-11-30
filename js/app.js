@@ -197,12 +197,32 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 
-// Service Worker & PWA Install Prompt
+// Service Worker & PWA Auto-Update + Install Prompt
 if ('serviceWorker' in navigator) {
+  const hadController = Boolean(navigator.serviceWorker.controller);
+  let swReloading = false;
+
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController || swReloading) return;
+    swReloading = true;
+    showToast('Updating to latest version...');
+    setTimeout(() => window.location.reload(), 250);
+  });
+
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('./sw.js').catch((err) => {
-      console.warn('SW registration skipped:', err);
-    });
+    navigator.serviceWorker
+      .register('./sw.js', { updateViaCache: 'none' })
+      .then((reg) => {
+        reg.update().catch(() => {});
+        document.addEventListener('visibilitychange', () => {
+          if (document.visibilityState === 'visible' && navigator.onLine) {
+            reg.update().catch(() => {});
+          }
+        });
+      })
+      .catch((err) => {
+        console.warn('SW registration skipped:', err);
+      });
   });
 }
 

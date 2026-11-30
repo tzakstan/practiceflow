@@ -1013,6 +1013,32 @@ export function openSettingsSheet() {
     'Reset Sample Demo Data'
   );
 
+  const forceUpdateBtn = el(
+    'button',
+    {
+      type: 'button',
+      className: 'btn btn--outline btn--full',
+      onClick: async () => {
+        forceUpdateBtn.disabled = true;
+        forceUpdateBtn.textContent = 'Checking for latest update...';
+        try {
+          if ('caches' in window) {
+            const keys = await caches.keys();
+            await Promise.all(keys.map((k) => caches.delete(k)));
+          }
+          if ('serviceWorker' in navigator) {
+            const regs = await navigator.serviceWorker.getRegistrations();
+            await Promise.all(regs.map((r) => r.update()));
+          }
+        } catch {
+          // ignore and reload anyway
+        }
+        window.location.reload();
+      },
+    },
+    'Check & Install App Update'
+  );
+
   const form = el(
     'form',
     {
@@ -1093,7 +1119,13 @@ export function openSettingsSheet() {
     errorNode,
     saveBtn,
     refreshAllBtn,
-    useMock ? resetBtn : null
+    forceUpdateBtn,
+    useMock ? resetBtn : null,
+    el(
+      'p',
+      { className: 'field-helper', style: 'text-align: center; margin: 4px 0 0;' },
+      'PracticeFlow · Build v6'
+    )
   );
 
   openSheet('Practice Settings', form);
