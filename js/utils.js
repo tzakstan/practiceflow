@@ -87,6 +87,53 @@ export function parseFeeINR(value, fallback = 0) {
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
 }
 
+export function parseDurationMins(value, fallback = 60) {
+  if (value === '' || value === null || value === undefined) return fallback;
+  const cleaned = String(value).replace(/[^\d]/g, '');
+  const parsed = Number(cleaned);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+export function formatDuration(mins) {
+  const safe = parseDurationMins(mins, 60);
+  return `${safe} mins`;
+}
+
+/**
+ * Builds a complete formatted WhatsApp bill listing every pending session's
+ * date, duration, mode, individual INR amount, and combined total due.
+ */
+export function buildClientBillMessage({ clientName, pendingItems, template }) {
+  const totalAmount = pendingItems.reduce((sum, item) => sum + (Number(item.amount) || 0), 0);
+  const lines = pendingItems.map((item, idx) => {
+    const dateLabel = item.date ? formatShortDate(item.date) : 'Session';
+    const durLabel = formatDuration(item.duration);
+    const modePart = item.mode ? `, ${item.mode}` : '';
+    return `${idx + 1}. ${dateLabel} (${durLabel}${modePart}) — ${formatINR(item.amount)}`;
+  });
+
+  const itemsBlock = lines.join('\n');
+  const totalLabel = formatINR(totalAmount);
+
+  // Support both new {items}/{total} templates and legacy {amount}/{date} saved templates
+  if (template && template.includes('{items}')) {
+    return fillTemplate(template, {
+      name: clientName,
+      items: itemsBlock,
+      total: totalLabel,
+      amount: totalLabel,
+    });
+  }
+
+  return (
+    `Hi ${clientName},\n\n` +
+    `Here is a summary of your pending counselling session fees:\n\n` +
+    `${itemsBlock}\n\n` +
+    `*Total Amount Due: ${totalLabel}*\n\n` +
+    `Please share a confirmation once completed. Thank you!`
+  );
+}
+
 /**
  * Sanitizes phone numbers for WhatsApp (wa.me).
  * Auto-prefixes 91 for standard 10-digit Indian mobile numbers.

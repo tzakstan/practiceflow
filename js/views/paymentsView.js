@@ -1,10 +1,11 @@
 import { loadSettings } from '../config.js';
 import { openMarkPaidSheet } from '../components/sheets.js';
-import { getPendingPayments, setState, state } from '../store.js';
+import { getClientPendingBillItems, getPendingPayments, setState, state } from '../store.js';
 import {
+  buildClientBillMessage,
   buildWhatsAppUrl,
   el,
-  fillTemplate,
+  formatDuration,
   formatINR,
   formatShortDate,
   svgIcon,
@@ -97,14 +98,21 @@ export function renderPaymentsView() {
       const client = clientById.get(pay.Client_ID);
       const ses = sessionById.get(pay.Session_ID);
       const sesDate = ses ? formatShortDate(ses.Date) : 'Session';
+      const sesDur = ses ? formatDuration(ses.Duration) : '60 mins';
       const isPaid = pay.Status === 'Paid';
 
-      const waMsg = fillTemplate(templates.feeReminder, {
-        name: pay.Client_Name,
-        amount: formatINR(pay.Amount),
-        date: sesDate,
-      });
-      const waUrl = buildWhatsAppUrl(client?.Phone || '', waMsg);
+      const clientPendingItems = isPaid ? [] : getClientPendingBillItems(pay.Client_ID);
+      const clientPendingTotal = clientPendingItems.reduce((s, it) => s + (Number(it.amount) || 0), 0);
+      const waMsg = !isPaid
+        ? buildClientBillMessage({
+            clientName: pay.Client_Name,
+            pendingItems: clientPendingItems.length
+              ? clientPendingItems
+              : [{ date: ses?.Date, duration: ses?.Duration || 60, mode: ses?.Mode || '', amount: pay.Amount }],
+            template: templates.feeReminder,
+          })
+        : '';
+      const waUrl = !isPaid ? buildWhatsAppUrl(client?.Phone || '', waMsg) : '';
 
       stack.appendChild(
         el(
@@ -120,7 +128,7 @@ export function renderPaymentsView() {
               el(
                 'div',
                 { className: 'card-meta' },
-                el('span', {}, `Session: ${sesDate}`),
+                el('span', {}, `Session: ${sesDate} (${sesDur})`),
                 isPaid && pay.Paid_Date
                   ? el('span', {}, `· Paid ${formatShortDate(pay.Paid_Date)}`)
                   : null
@@ -160,7 +168,9 @@ export function renderPaymentsView() {
                         className: 'btn btn--wa',
                       },
                       svgIcon(WA_ICON, 17),
-                      'Fee Reminder'
+                      clientPendingItems.length > 1
+                        ? `Send Bill (${formatINR(clientPendingTotal)})`
+                        : 'Send Bill'
                     )
                   : null
               )

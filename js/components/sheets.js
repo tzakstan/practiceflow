@@ -2,6 +2,7 @@ import { testLiveConnection } from '../api.js';
 import { loadSettings, saveSettings } from '../config.js';
 import { createNotificationCard } from '../notifications.js';
 import {
+  addClient,
   addEnquiry,
   bookSession,
   convertEnquiryToClient,
@@ -23,6 +24,7 @@ import {
   formatDateTime,
   formatINR,
   hashPin,
+  parseDurationMins,
   parseFeeINR,
   svgIcon,
   todayISO,
@@ -152,6 +154,44 @@ function createFlexibleFeeField({ label, helper, initialFee }) {
   };
 }
 
+function createDurationField({ label = 'Duration (Minutes)', initialMins = 60 } = {}) {
+  const presets = loadSettings().DURATION_PRESETS || [45, 50, 60, 90];
+  const input = el('input', {
+    type: 'number',
+    inputMode: 'numeric',
+    min: '10',
+    step: '5',
+    className: 'input tabular',
+    placeholder: 'e.g. 60',
+    value: String(parseDurationMins(initialMins, 60)),
+  });
+
+  const presetRow = el(
+    'div',
+    { className: 'fee-presets' },
+    ...presets.map((mins) =>
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'chip-btn tabular',
+          onClick: () => {
+            input.value = String(mins);
+          },
+        },
+        `${mins} mins`
+      )
+    )
+  );
+
+  return {
+    wrapper: el('div', { className: 'field' }, el('label', { className: 'field-label' }, label), input, presetRow),
+    getValue() {
+      return parseDurationMins(input.value, 60);
+    },
+  };
+}
+
 // ==========================================================================
 // 1. Universal Quick-Add (+)
 // ==========================================================================
@@ -160,6 +200,36 @@ export function openQuickAddSheet({ preselectedClientId } = {}) {
   const content = el(
     'div',
     { className: 'choice-grid' },
+    el(
+      'button',
+      {
+        type: 'button',
+        className: 'choice-card',
+        onClick: () => openBookSessionSheet({ preselectedClientId }),
+      },
+      el('div', { className: 'choice-icon' }, svgIcon(CALENDAR_PLUS_ICON, 22)),
+      el(
+        'div',
+        {},
+        el('span', { className: 'choice-title' }, 'Book Session'),
+        el('span', { className: 'choice-desc' }, 'Schedule a session with duration & INR fee')
+      )
+    ),
+    el(
+      'button',
+      {
+        type: 'button',
+        className: 'choice-card',
+        onClick: () => openNewClientSheet(),
+      },
+      el('div', { className: 'choice-icon' }, svgIcon(USER_PLUS_ICON, 22)),
+      el(
+        'div',
+        {},
+        el('span', { className: 'choice-title' }, 'Add Client Directly'),
+        el('span', { className: 'choice-desc' }, 'Add an existing client without an enquiry')
+      )
+    ),
     el(
       'button',
       {
@@ -174,25 +244,126 @@ export function openQuickAddSheet({ preselectedClientId } = {}) {
         el('span', { className: 'choice-title' }, 'New Enquiry'),
         el('span', { className: 'choice-desc' }, 'Log a prospect & set follow-up reminder')
       )
-    ),
-    el(
-      'button',
-      {
-        type: 'button',
-        className: 'choice-card',
-        onClick: () => openBookSessionSheet({ preselectedClientId }),
-      },
-      el('div', { className: 'choice-icon' }, svgIcon(CALENDAR_PLUS_ICON, 22)),
-      el(
-        'div',
-        {},
-        el('span', { className: 'choice-title' }, 'Book Session'),
-        el('span', { className: 'choice-desc' }, 'Schedule a session with custom INR fee')
-      )
     )
   );
 
   openSheet('Quick Add', content);
+}
+
+// ==========================================================================
+// 1b. Add Client Directly (for existing clients)
+// ==========================================================================
+
+export function openNewClientSheet() {
+  const nameInput = el('input', {
+    type: 'text',
+    className: 'input',
+    placeholder: 'Full name',
+    required: true,
+  });
+  const phoneInput = el('input', {
+    type: 'tel',
+    inputMode: 'tel',
+    className: 'input',
+    placeholder: '10-digit mobile (e.g. 9820411290)',
+    required: true,
+  });
+  const ageGenderInput = el('input', {
+    type: 'text',
+    className: 'input',
+    placeholder: 'e.g. 32 / Female (optional)',
+  });
+
+  let status = 'Active';
+  const statuses = ['Active', 'Paused', 'Completed'];
+  const statusBtns = statuses.map((s) =>
+    el(
+      'button',
+      {
+        type: 'button',
+        className: `seg-btn ${status === s ? 'is-active' : ''}`,
+        onClick: () => {
+          status = s;
+          statusBtns.forEach((b, idx) => b.classList.toggle('is-active', statuses[idx] === status));
+        },
+      },
+      s
+    )
+  );
+
+  const feeField = createFlexibleFeeField({
+    label: "Client's Standard Fee (INR ₹)",
+    helper: 'Used to pre-fill future bookings; can still be changed per session.',
+    initialFee: 1500,
+  });
+
+  const intakeInput = el('textarea', {
+    className: 'textarea',
+    placeholder: 'Background notes or therapeutic focus (optional)...',
+  });
+
+  const errorNode = el('p', { className: 'field-error', hidden: true });
+  const saveOnlyBtn = el('button', { type: 'submit', className: 'btn btn--primary btn--full' }, 'Save Client');
+  const saveAndBookBtn = el(
+    'button',
+    { type: 'button', className: 'btn btn--soft btn--full' },
+    'Save & Book First Session'
+  );
+
+  async function submitClient(bookAfter) {
+    if (!nameInput.value.trim() || !phoneInput.value.trim()) {
+      errorNode.textContent = 'Please enter both client name and phone number.';
+      errorNode.hidden = false;
+      return;
+    }
+    if (!feeField.validateRequired()) return;
+    errorNode.hidden = true;
+    saveOnlyBtn.disabled = true;
+    saveAndBookBtn.disabled = true;
+
+    const res = await addClient({
+      name: nameInput.value,
+      phone: phoneInput.value,
+      ageGender: ageGenderInput.value,
+      standardFee: feeField.getValue(),
+      status,
+      intakeSummary: intakeInput.value,
+    });
+    closeSheet();
+    showToast(`${res.client.Name} added to Clients`);
+    if (bookAfter && res.client) {
+      openBookSessionSheet({ preselectedClientId: res.client.Client_ID });
+    }
+  }
+
+  saveAndBookBtn.addEventListener('click', () => submitClient(true));
+
+  const form = el(
+    'form',
+    {
+      className: 'form-stack',
+      onSubmit: async (e) => {
+        e.preventDefault();
+        await submitClient(false);
+      },
+    },
+    el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Client Name'), nameInput),
+    el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Phone (WhatsApp)'), phoneInput),
+    feeField.wrapper,
+    el(
+      'div',
+      { className: 'field' },
+      el('label', { className: 'field-label' }, 'Status'),
+      el('div', { className: 'segmented segmented--3' }, ...statusBtns)
+    ),
+    el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Age / Gender (Optional)'), ageGenderInput),
+    el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Intake Summary (Optional)'), intakeInput),
+    errorNode,
+    saveOnlyBtn,
+    saveAndBookBtn
+  );
+
+  openSheet('Add Client', form);
 }
 
 // ==========================================================================
@@ -278,11 +449,11 @@ export function openBookSessionSheet({ preselectedClientId } = {}) {
       'div',
       { className: 'empty-card' },
       el('p', { className: 'empty-title' }, 'No clients added yet'),
-      el('p', { className: 'empty-desc' }, 'Log an enquiry and convert them to a client first.'),
+      el('p', { className: 'empty-desc' }, 'Add an existing client or convert an enquiry first.'),
       el(
         'button',
-        { type: 'button', className: 'btn btn--primary', onClick: () => openNewEnquirySheet() },
-        'Add New Enquiry'
+        { type: 'button', className: 'btn btn--primary', onClick: () => openNewClientSheet() },
+        'Add Client'
       )
     );
     openSheet('Book Session', empty);
@@ -325,6 +496,11 @@ export function openBookSessionSheet({ preselectedClientId } = {}) {
     initialFee: initialClient.Standard_Fee ?? 1500,
   });
 
+  const durationField = createDurationField({
+    label: 'Session Duration (Minutes)',
+    initialMins: loadSettings().DEFAULT_DURATION_MINS || 60,
+  });
+
   clientSelect.addEventListener('change', () => {
     const found = clientList.find((c) => c.Client_ID === clientSelect.value);
     if (found) feeField.setValue(found.Standard_Fee ?? 0);
@@ -347,6 +523,7 @@ export function openBookSessionSheet({ preselectedClientId } = {}) {
           time: timeInput.value,
           mode: selectedMode,
           feeAmount: feeField.getValue(),
+          duration: durationField.getValue(),
         });
         closeSheet();
         showToast('Session booked');
@@ -365,6 +542,7 @@ export function openBookSessionSheet({ preselectedClientId } = {}) {
       el('label', { className: 'field-label' }, 'Session Mode'),
       el('div', { className: 'segmented' }, btnOnline, btnInPerson)
     ),
+    durationField.wrapper,
     feeField.wrapper,
     submitBtn
   );
@@ -390,6 +568,11 @@ export function openMarkDoneSheet(session) {
     label: 'Session Fee Amount (INR ₹)',
     helper: 'Edit if you agreed a different fee for this session.',
     initialFee,
+  });
+
+  const durationField = createDurationField({
+    label: 'Session Duration (Minutes)',
+    initialMins: session.Duration || 60,
   });
 
   const options = [
@@ -447,6 +630,7 @@ export function openMarkDoneSheet(session) {
         await markSessionDone(session.Session_ID, {
           paymentChoice,
           amount: feeField.getValue(),
+          duration: durationField.getValue(),
           sessionNotes: notesInput.value,
           nextSteps: nextStepsInput.value,
         });
@@ -464,6 +648,7 @@ export function openMarkDoneSheet(session) {
       el('strong', {}, session.Client_Name),
       el('div', { className: 'card-meta' }, `${formatDateTime(session.Date, session.Time)} · ${session.Mode}`)
     ),
+    durationField.wrapper,
     feeField.wrapper,
     el(
       'div',
@@ -801,6 +986,11 @@ export function openEditClientSheet(client) {
 }
 
 export function openEditSessionNotesSheet(session) {
+  const durationField = createDurationField({
+    label: 'Session Duration (Minutes)',
+    initialMins: session.Duration || 60,
+  });
+
   const notesInput = el('textarea', {
     className: 'textarea textarea--dictation',
     placeholder: 'Tap your keyboard mic to dictate session notes...',
@@ -832,11 +1022,12 @@ export function openEditSessionNotesSheet(session) {
         e.preventDefault();
         saveBtn.disabled = true;
         await updateSessionNotes(session.Session_ID, {
+          duration: durationField.getValue(),
           sessionNotes: notesInput.value,
           nextSteps: nextInput.value,
         });
         closeSheet();
-        showToast('Session notes saved');
+        showToast('Session updated');
       },
     },
     el(
@@ -845,13 +1036,14 @@ export function openEditSessionNotesSheet(session) {
       el('strong', {}, session.Client_Name),
       el('div', { className: 'card-meta' }, `${formatDateTime(session.Date, session.Time)} · ${session.Mode}`)
     ),
+    durationField.wrapper,
     el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Session Notes'), notesInput),
     el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Next Steps'), nextInput),
     saveBtn,
     delBtn
   );
 
-  openSheet('Case Note', form);
+  openSheet('Session Details & Notes', form);
 }
 
 function createConfirmDeleteButton({ label, confirmLabel, onConfirm }) {
@@ -1113,9 +1305,9 @@ export function openSettingsSheet() {
     el(
       'div',
       { className: 'field' },
-      el('label', { className: 'field-label' }, 'WhatsApp: Polite Fee Reminder'),
+      el('label', { className: 'field-label' }, 'WhatsApp: Polite Fee Bill Reminder'),
       tplFee,
-      el('span', { className: 'field-helper' }, 'Placeholders: {name}, {amount}, {date}')
+      el('span', { className: 'field-helper' }, 'Placeholders: {name}, {items} (session dates, durations & ₹), {total}')
     ),
     errorNode,
     saveBtn,
@@ -1126,7 +1318,7 @@ export function openSettingsSheet() {
     el(
       'p',
       { className: 'field-helper', style: 'text-align: center; margin: 4px 0 0;' },
-      'PracticeFlow · Build v8'
+      'PracticeFlow · Build v9'
     )
   );
 

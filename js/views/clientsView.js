@@ -1,16 +1,27 @@
+import { loadSettings } from '../config.js';
 import {
   openBookSessionSheet,
   openEditClientSheet,
   openEditSessionNotesSheet,
   openMarkDoneSheet,
   openMarkPaidSheet,
+  openNewClientSheet,
   showToast,
 } from '../components/sheets.js';
-import { deleteClient, getClientById, getClientStats, setState, state } from '../store.js';
 import {
+  deleteClient,
+  getClientById,
+  getClientPendingBillItems,
+  getClientStats,
+  setState,
+  state,
+} from '../store.js';
+import {
+  buildClientBillMessage,
   buildWhatsAppUrl,
   el,
   formatDateTime,
+  formatDuration,
   formatINR,
   formatReadableDate,
   svgIcon,
@@ -82,8 +93,19 @@ function renderClientDirectory() {
     clearBtn
   );
 
+  const addClientBtn = el(
+    'button',
+    {
+      type: 'button',
+      className: 'btn btn--primary btn--full',
+      style: 'margin-bottom: 14px;',
+      onClick: () => openNewClientSheet(),
+    },
+    '+ Add Existing Client'
+  );
+
   const listContainer = el('div', { id: 'clients-list-container' }, buildClientCards(state.clientSearch));
-  return el('div', {}, searchWrap, listContainer);
+  return el('div', {}, searchWrap, addClientBtn, listContainer);
 }
 
 function buildClientCards(rawQuery) {
@@ -275,6 +297,28 @@ function renderClientProfile(client) {
           'Edit Intake & Fee'
         ),
         (() => {
+          const pendingItems = getClientPendingBillItems(client.Client_ID);
+          if (!pendingItems.length) return null;
+          const billMsg = buildClientBillMessage({
+            clientName: client.Name,
+            pendingItems,
+            template: loadSettings().WHATSAPP_TEMPLATES.feeReminder,
+          });
+          const billUrl = buildWhatsAppUrl(client.Phone, billMsg);
+          if (!billUrl) return null;
+          return el(
+            'a',
+            {
+              href: billUrl,
+              target: '_blank',
+              rel: 'noopener noreferrer',
+              className: 'btn btn--wa btn--full',
+            },
+            svgIcon(WA_ICON, 17),
+            `Send Bill on WhatsApp (${pendingItems.length} due · ${formatINR(stats.balanceDue)})`
+          );
+        })(),
+        (() => {
           let armed = false;
           const rmBtn = el(
             'button',
@@ -408,7 +452,11 @@ function renderClientProfile(client) {
             'div',
             {},
             el('strong', { style: 'font-size: 15.5px;' }, formatReadableDate(ses.Date)),
-            el('div', { className: 'card-meta' }, `${formatDateTime(ses.Date, ses.Time)} · ${ses.Mode}`)
+            el(
+              'div',
+              { className: 'card-meta' },
+              `${formatDateTime(ses.Date, ses.Time)} · ${formatDuration(ses.Duration)} · ${ses.Mode}`
+            )
           ),
           el('span', { className: `badge ${ses.Status === 'Done' ? 'badge--sage' : 'badge--neutral'}` }, ses.Status)
         ),

@@ -10,6 +10,8 @@ export const DEFAULT_CONFIG = {
   // Default PIN is "1234" (SHA-256). Change anytime inside Settings -> Privacy PIN.
   DEFAULT_PIN_HASH: '03ac674216f3e15c761ee1a5e255f067953623c8b388b4459e13f978d7c846f4',
   DEFAULT_CURRENCY: 'INR',
+  DEFAULT_DURATION_MINS: 60,
+  DURATION_PRESETS: [45, 50, 60, 90],
   // Quick-pick INR fee chips shown alongside the editable fee input
   FEE_PRESETS: [800, 1000, 1200, 1500, 2000, 2500],
   WHATSAPP_TEMPLATES: {
@@ -18,7 +20,7 @@ export const DEFAULT_CONFIG = {
     followup:
       'Hi {name}, just checking in gently regarding your recent counselling enquiry. Let me know if you would like to schedule an introductory call or session.',
     feeReminder:
-      'Hi {name}, a gentle reminder regarding the pending session fee of {amount} from {date}. Please share a confirmation once completed. Thank you!',
+      'Hi {name},\n\nHere is a summary of your pending counselling session fees:\n\n{items}\n\n*Total Amount Due: {total}*\n\nPlease share a confirmation once completed. Thank you!',
   },
 };
 

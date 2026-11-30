@@ -7,7 +7,7 @@ import {
   saveCachedDataset,
   syncMutations,
 } from './api.js';
-import { addDaysISO, generateId, parseFeeINR, todayISO } from './utils.js';
+import { addDaysISO, generateId, parseDurationMins, parseFeeINR, todayISO } from './utils.js';
 
 const listeners = new Set();
 let mutationEpoch = 0;
@@ -227,6 +227,35 @@ export async function convertEnquiryToClient(enquiryId, { standardFee, ageGender
   return { ...res, client: clientRecord };
 }
 
+export async function addClient({
+  name,
+  phone,
+  ageGender = '',
+  standardFee = 0,
+  status = 'Active',
+  intakeSummary = '',
+}) {
+  const clientRecord = {
+    Client_ID: generateId('CL'),
+    Name: name.trim(),
+    Phone: phone.trim(),
+    Age_Gender: ageGender.trim(),
+    Intake_Summary: intakeSummary.trim(),
+    Standard_Fee: parseFeeINR(standardFee, 0),
+    Status: status || 'Active',
+    Created_Date: todayISO(),
+  };
+
+  const res = await commitOptimistic(
+    () => {
+      state.clients = [clientRecord, ...state.clients];
+    },
+    [{ entity: 'clients', type: 'upsert', idField: 'Client_ID', record: clientRecord }]
+  );
+
+  return { ...res, client: clientRecord };
+}
+
 export async function updateClient(clientId, patch) {
   const existing = state.clients.find((c) => c.Client_ID === clientId);
   if (!existing) return { ok: false, error: 'Client not found' };
@@ -250,11 +279,12 @@ export async function updateClient(clientId, patch) {
 /**
  * Books a session and creates a linked Pending Payment record with the flexible INR fee.
  */
-export async function bookSession({ clientId, date, time, mode, feeAmount }) {
+export async function bookSession({ clientId, date, time, mode, feeAmount, duration = 60 }) {
   const client = state.clients.find((c) => c.Client_ID === clientId);
   if (!client) return { ok: false, error: 'Please select a client' };
 
   const resolvedFee = parseFeeINR(feeAmount, client.Standard_Fee || 0);
+  const resolvedDuration = parseDurationMins(duration, 60);
   const sessionRecord = {
     Session_ID: generateId('SES'),
     Client_ID: client.Client_ID,
@@ -265,6 +295,7 @@ export async function bookSession({ clientId, date, time, mode, feeAmount }) {
     Status: 'Scheduled',
     Session_Notes: '',
     Next_Steps: '',
+    Duration: resolvedDuration,
   };
 
   const paymentRecord = {
@@ -297,7 +328,10 @@ export async function bookSession({ clientId, date, time, mode, feeAmount }) {
  * Updates session Status/Notes/Next_Steps AND updates/creates the linked Payment record
  * with flexible INR amount + Paid (UPI/Cash/Bank) or Pending status.
  */
-export async function markSessionDone(sessionId, { paymentChoice, amount, sessionNotes, nextSteps }) {
+export async function markSessionDone(
+  sessionId,
+  { paymentChoice, amount, duration, sessionNotes, nextSteps }
+) {
   const session = state.sessions.find((s) => s.Session_ID === sessionId);
   if (!session) return { ok: false, error: 'Session not found' };
 
@@ -312,6 +346,10 @@ export async function markSessionDone(sessionId, { paymentChoice, amount, sessio
   const updatedSession = {
     ...session,
     Status: 'Done',
+    Duration:
+      duration !== undefined
+        ? parseDurationMins(duration, parseDurationMins(session.Duration, 60))
+        : parseDurationMins(session.Duration, 60),
     Session_Notes: (sessionNotes ?? session.Session_Notes ?? '').trim(),
     Next_Steps: (nextSteps ?? session.Next_Steps ?? '').trim(),
   };
@@ -356,12 +394,16 @@ export async function markSessionDone(sessionId, { paymentChoice, amount, sessio
   );
 }
 
-export async function updateSessionNotes(sessionId, { sessionNotes, nextSteps }) {
+export async function updateSessionNotes(sessionId, { sessionNotes, nextSteps, duration }) {
   const session = state.sessions.find((s) => s.Session_ID === sessionId);
   if (!session) return { ok: false, error: 'Session not found' };
 
   const updated = {
     ...session,
+    Duration:
+      duration !== undefined
+        ? parseDurationMins(duration, parseDurationMins(session.Duration, 60))
+        : parseDurationMins(session.Duration, 60),
     Session_Notes: (sessionNotes ?? '').trim(),
     Next_Steps: (nextSteps ?? '').trim(),
   };
@@ -507,6 +549,33 @@ export function getPendingPayments() {
 
 export function getClientById(clientId) {
   return state.clients.find((c) => c.Client_ID === clientId) || null;
+}
+
+export function getClientPendingBillItems(clientId) {
+  const sessionById = new Map(state.sessions.map((s) => [s.Session_ID, s]));
+  const today = todayISO();
+
+  return state.payments
+    .filter((p) => {
+      if (p.Client_ID !== clientId || p.Status !== 'Pending') return false;
+      const ses = sessionById.get(p.Session_ID);
+      if (!ses) return true;
+      if (ses.Status === 'Cancelled') return false;
+      return ses.Status === 'Done' || ses.Date <= today;
+    })
+    .map((p) => {
+      const ses = sessionById.get(p.Session_ID);
+      return {
+        paymentId: p.Payment_ID,
+        sessionId: p.Session_ID,
+        date: ses ? ses.Date : '',
+        time: ses ? ses.Time : '',
+        mode: ses ? ses.Mode : '',
+        duration: parseDurationMins(ses?.Duration, 60),
+        amount: Number(p.Amount) || 0,
+      };
+    })
+    .sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')));
 }
 
 export function getClientStats(clientId) {

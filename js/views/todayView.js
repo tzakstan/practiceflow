@@ -10,6 +10,7 @@ import {
   openUpdateEnquirySheet,
 } from '../components/sheets.js';
 import {
+  getClientPendingBillItems,
   getFollowUpsDue,
   getPendingPayments,
   getTodaysSessions,
@@ -17,9 +18,11 @@ import {
   state,
 } from '../store.js';
 import {
+  buildClientBillMessage,
   buildWhatsAppUrl,
   el,
   fillTemplate,
+  formatDuration,
   formatINR,
   formatReadableDate,
   formatReadableTime,
@@ -238,6 +241,7 @@ export function renderTodayView() {
                 { className: 'card-meta tabular' },
                 el('strong', {}, timeLabel),
                 el('span', {}, '·'),
+                el('span', {}, formatDuration(ses.Duration)),
                 el('span', { className: 'badge badge--sage' }, ses.Mode),
                 el('span', { className: 'badge badge--neutral tabular' }, formatINR(feeAmount))
               )
@@ -486,10 +490,15 @@ export function renderTodayView() {
       const client = clientById.get(pay.Client_ID);
       const ses = sessionById.get(pay.Session_ID);
       const dateLabel = ses ? formatShortDate(ses.Date) : 'Recent session';
-      const waMsg = fillTemplate(templates.feeReminder, {
-        name: pay.Client_Name,
-        amount: formatINR(pay.Amount),
-        date: dateLabel,
+      const durLabel = ses ? formatDuration(ses.Duration) : '60 mins';
+      const clientPendingItems = getClientPendingBillItems(pay.Client_ID);
+      const clientPendingTotal = clientPendingItems.reduce((s, it) => s + (Number(it.amount) || 0), 0);
+      const waMsg = buildClientBillMessage({
+        clientName: pay.Client_Name,
+        pendingItems: clientPendingItems.length
+          ? clientPendingItems
+          : [{ date: ses?.Date, duration: ses?.Duration || 60, mode: ses?.Mode || '', amount: pay.Amount }],
+        template: templates.feeReminder,
       });
       const waUrl = buildWhatsAppUrl(client?.Phone || '', waMsg);
 
@@ -504,7 +513,7 @@ export function renderTodayView() {
               'div',
               {},
               el('h3', { className: 'card-title' }, pay.Client_Name),
-              el('div', { className: 'card-meta' }, `Session: ${dateLabel}`)
+              el('div', { className: 'card-meta' }, `Session: ${dateLabel} (${durLabel})`)
             ),
             el('span', { className: 'badge badge--plum tabular' }, formatINR(pay.Amount))
           ),
@@ -530,7 +539,9 @@ export function renderTodayView() {
                     className: 'btn btn--wa',
                   },
                   svgIcon(WA_ICON, 17),
-                  'Remind'
+                  clientPendingItems.length > 1
+                    ? `Send Bill (${formatINR(clientPendingTotal)})`
+                    : 'Send Bill'
                 )
               : null
           )

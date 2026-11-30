@@ -111,6 +111,7 @@ export function createInitialMockData() {
         Status: 'Scheduled',
         Session_Notes: '',
         Next_Steps: '',
+        Duration: 60,
       },
       {
         Session_ID: 'SES-302',
@@ -122,6 +123,7 @@ export function createInitialMockData() {
         Status: 'Scheduled',
         Session_Notes: '',
         Next_Steps: '',
+        Duration: 60,
       },
       {
         Session_ID: 'SES-303',
@@ -133,6 +135,7 @@ export function createInitialMockData() {
         Status: 'Scheduled',
         Session_Notes: '',
         Next_Steps: '',
+        Duration: 45,
       },
       {
         Session_ID: 'SES-304',
@@ -144,6 +147,7 @@ export function createInitialMockData() {
         Status: 'Done',
         Session_Notes: 'Explored perfectionism triggers ahead of quarterly review. Practiced 4-7-8 breathing and noticed shoulder tension drop.',
         Next_Steps: 'Track 3 small wins daily in notebook before next Thursday.',
+        Duration: 60,
       },
       {
         Session_ID: 'SES-305',
@@ -155,6 +159,7 @@ export function createInitialMockData() {
         Status: 'Done',
         Session_Notes: 'Discussed recurring Sunday evening argument pattern. Mapped emotional triggers vs actual intent.',
         Next_Steps: 'Try 10-minute pause agreement during heated conversations.',
+        Duration: 75,
       },
       {
         Session_ID: 'SES-306',
@@ -166,6 +171,7 @@ export function createInitialMockData() {
         Status: 'Done',
         Session_Notes: 'Reviewed respite care options; felt relief sharing guilt without judgement.',
         Next_Steps: 'Pause weekly cadence for 2 weeks while travelling.',
+        Duration: 60,
       },
     ],
 

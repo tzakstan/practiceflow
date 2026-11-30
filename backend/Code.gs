@@ -61,6 +61,7 @@ var SCHEMA = {
       'Status',
       'Session_Notes',
       'Next_Steps',
+      'Duration',
     ],
     textCols: [1, 2, 4, 5],
     inrCols: [],
@@ -123,6 +124,13 @@ function setupDatabase() {
 
     if (isEmpty) {
       headerRange.setValues([headers]);
+    } else {
+      // Backfill any newly added trailing schema columns (e.g., Duration) on existing sheets
+      for (var h = 0; h < headers.length; h++) {
+        if (!existingHeaders[h]) {
+          sheet.getRange(1, h + 1).setValue(headers[h]);
+        }
+      }
     }
 
     // Format header row cleanly and freeze row 1
@@ -336,7 +344,8 @@ function readEntity_(ss, entityKey) {
   if (lastRow < 2) return [];
 
   var tz = ss.getSpreadsheetTimeZone();
-  var values = sheet.getRange(2, 1, lastRow - 1, def.headers.length).getValues();
+  var numCols = Math.min(def.headers.length, Math.max(sheet.getLastColumn(), def.headers.length));
+  var values = sheet.getRange(2, 1, lastRow - 1, numCols).getValues();
   var records = [];
 
   for (var r = 0; r < values.length; r++) {
@@ -346,7 +355,7 @@ function readEntity_(ss, entityKey) {
     var obj = {};
     for (var c = 0; c < def.headers.length; c++) {
       var header = def.headers[c];
-      var val = row[c];
+      var val = c < row.length ? row[c] : '';
 
       if (val instanceof Date) {
         if (header === 'Time') {
@@ -419,10 +428,17 @@ function applyOperation_(ss, op) {
   });
 
   if (existingRowIdx > 0) {
+    // Ensure trailing header exists (e.g., Duration added after initial setup)
+    if (!sheet.getRange(1, def.headers.length).getValue()) {
+      sheet.getRange(1, def.headers.length).setValue(def.headers[def.headers.length - 1]);
+    }
     var targetRange = sheet.getRange(existingRowIdx, 1, 1, def.headers.length);
     applyColumnFormats_(sheet, existingRowIdx, def);
     targetRange.setValues([rowValues]);
   } else {
+    if (!sheet.getRange(1, def.headers.length).getValue()) {
+      sheet.getRange(1, def.headers.length).setValue(def.headers[def.headers.length - 1]);
+    }
     var newRowIdx = Math.max(lastRow + 1, 2);
     applyColumnFormats_(sheet, newRowIdx, def);
     sheet.getRange(newRowIdx, 1, 1, def.headers.length).setValues([rowValues]);
