@@ -419,6 +419,17 @@ function renderClientProfile(client) {
                 },
                 ses.Session_Notes ? 'Edit / Dictate Note' : 'Dictate Session Note'
               ),
+          ses.Status !== 'Done'
+            ? el(
+                'button',
+                {
+                  type: 'button',
+                  className: 'btn btn--outline',
+                  onClick: () => openEditSessionNotesSheet(ses),
+                },
+                'Edit / Delete'
+              )
+            : null,
           pay && !isPaid
             ? el(
                 'button',

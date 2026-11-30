@@ -240,6 +240,7 @@ function doPost(e) {
       body.operations.forEach(function (op) {
         applyOperation_(ss, op);
       });
+      SpreadsheetApp.flush();
       return jsonResponse_({ ok: true, count: body.operations.length });
     }
 
@@ -249,6 +250,7 @@ function doPost(e) {
         type: action,
         record: body.record,
       });
+      SpreadsheetApp.flush();
       return jsonResponse_({ ok: true });
     }
 
@@ -330,30 +332,32 @@ function applyOperation_(ss, op) {
   }
 
   var record = op.record || {};
-  var idVal = String(record[def.idField] || '');
+  var idVal = String(record[def.idField] || '').trim();
   if (!idVal) {
     throw new Error('Missing ' + def.idField);
   }
 
   var lastRow = sheet.getLastRow();
-  var existingRowIdx = -1;
+  var matchingRows = [];
 
   if (lastRow >= 2) {
     var idValues = sheet.getRange(2, 1, lastRow - 1, 1).getValues();
     for (var i = 0; i < idValues.length; i++) {
-      if (String(idValues[i][0]) === idVal) {
-        existingRowIdx = i + 2;
-        break;
+      if (String(idValues[i][0]).trim() === idVal) {
+        matchingRows.push(i + 2);
       }
     }
   }
 
   if (op.type === 'delete') {
-    if (existingRowIdx > 0) {
-      sheet.deleteRow(existingRowIdx);
+    // Delete bottom-to-top so row indices never shift if duplicates ever existed
+    for (var d = matchingRows.length - 1; d >= 0; d--) {
+      sheet.deleteRow(matchingRows[d]);
     }
     return;
   }
+
+  var existingRowIdx = matchingRows.length ? matchingRows[0] : -1;
 
   var rowValues = def.headers.map(function (header, idx) {
     var val = record[header];

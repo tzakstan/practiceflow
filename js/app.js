@@ -1,4 +1,4 @@
-import { isMockMode } from './api.js';
+import { flushPendingQueue, isMockMode } from './api.js';
 import { mountPrivacyGate } from './components/privacyGate.js';
 import { openQuickAddSheet, openSettingsSheet, showToast } from './components/sheets.js';
 import {
@@ -184,12 +184,17 @@ lockBtn.addEventListener('click', () => {
   gate.lock();
 });
 
-// Online/Offline listener
+// Online/Offline & background flush listeners
 window.addEventListener('online', () => {
   if (unlocked) refreshFromBackend();
 });
 window.addEventListener('offline', () => {
   if (unlocked) setState({ syncStatus: 'offline' });
+});
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden' && unlocked && !isMockMode() && navigator.onLine) {
+    flushPendingQueue().catch(() => {});
+  }
 });
 
 // Service Worker & PWA Install Prompt

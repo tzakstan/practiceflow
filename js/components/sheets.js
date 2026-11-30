@@ -4,6 +4,9 @@ import {
   addEnquiry,
   bookSession,
   convertEnquiryToClient,
+  deleteClient,
+  deleteEnquiry,
+  deleteSession,
   markPaymentPaid,
   markSessionDone,
   refreshFromBackend,
@@ -616,6 +619,16 @@ export function openUpdateEnquirySheet(enquiry) {
 
   const saveBtn = el('button', { type: 'submit', className: 'btn btn--primary btn--full' }, 'Save Update');
 
+  const delBtn = createConfirmDeleteButton({
+    label: 'Delete Enquiry',
+    confirmLabel: 'Tap again to permanently delete enquiry',
+    onConfirm: async () => {
+      await deleteEnquiry(enquiry.Enquiry_ID);
+      closeSheet();
+      showToast('Enquiry deleted');
+    },
+  });
+
   const form = el(
     'form',
     {
@@ -647,7 +660,8 @@ export function openUpdateEnquirySheet(enquiry) {
       quickDates
     ),
     el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Notes'), notesInput),
-    saveBtn
+    saveBtn,
+    delBtn
   );
 
   openSheet('Update Enquiry', form);
@@ -741,6 +755,15 @@ export function openEditClientSheet(client) {
   intakeInput.value = client.Intake_Summary || '';
 
   const saveBtn = el('button', { type: 'submit', className: 'btn btn--primary btn--full' }, 'Save Profile');
+  const delBtn = createConfirmDeleteButton({
+    label: 'Delete Client Profile',
+    confirmLabel: 'Tap again to delete client & sessions',
+    onConfirm: async () => {
+      await deleteClient(client.Client_ID);
+      closeSheet();
+      showToast('Client deleted');
+    },
+  });
 
   const form = el(
     'form',
@@ -769,7 +792,8 @@ export function openEditClientSheet(client) {
     feeField.wrapper,
     el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Age / Gender'), ageGenderInput),
     el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Intake Summary'), intakeInput),
-    saveBtn
+    saveBtn,
+    delBtn
   );
 
   openSheet(`Edit ${client.Name}`, form);
@@ -789,6 +813,15 @@ export function openEditSessionNotesSheet(session) {
   nextInput.value = session.Next_Steps || '';
 
   const saveBtn = el('button', { type: 'submit', className: 'btn btn--primary btn--full' }, 'Save Notes');
+  const delBtn = createConfirmDeleteButton({
+    label: 'Delete Session',
+    confirmLabel: 'Tap again to delete session & linked fee',
+    onConfirm: async () => {
+      await deleteSession(session.Session_ID);
+      closeSheet();
+      showToast('Session deleted');
+    },
+  });
 
   const form = el(
     'form',
@@ -813,10 +846,36 @@ export function openEditSessionNotesSheet(session) {
     ),
     el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Session Notes'), notesInput),
     el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Next Steps'), nextInput),
-    saveBtn
+    saveBtn,
+    delBtn
   );
 
   openSheet('Case Note', form);
+}
+
+function createConfirmDeleteButton({ label, confirmLabel, onConfirm }) {
+  let armed = false;
+  const btn = el(
+    'button',
+    {
+      type: 'button',
+      className: 'btn btn--outline btn--full',
+      style: 'color: var(--alert-ink); border-color: var(--alert-border);',
+      onClick: async () => {
+        if (!armed) {
+          armed = true;
+          btn.textContent = confirmLabel;
+          btn.style.background = 'var(--alert-bg)';
+          return;
+        }
+        btn.disabled = true;
+        btn.textContent = 'Deleting...';
+        await onConfirm();
+      },
+    },
+    label
+  );
+  return btn;
 }
 
 // ==========================================================================

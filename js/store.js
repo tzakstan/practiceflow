@@ -10,6 +10,7 @@ import {
 import { addDaysISO, generateId, parseFeeINR, todayISO } from './utils.js';
 
 const listeners = new Set();
+let mutationEpoch = 0;
 
 export const state = {
   enquiries: [],
@@ -68,9 +69,18 @@ export async function refreshFromBackend() {
     return;
   }
 
+  const startEpoch = mutationEpoch;
   setState({ syncStatus: 'syncing', lastError: '' });
   try {
     const data = await fetchAllData();
+    // Guard against stale GET snapshots overwriting an add/edit/delete made while GET was in flight
+    if (mutationEpoch !== startEpoch) {
+      setState({
+        isLoading: false,
+        pendingSyncCount: getPendingQueue().length,
+      });
+      return;
+    }
     setState({
       enquiries: data.enquiries,
       clients: data.clients,
@@ -93,6 +103,7 @@ export async function refreshFromBackend() {
 }
 
 export async function resetDemoData() {
+  mutationEpoch += 1;
   const fresh = resetMockDb();
   setState({
     enquiries: fresh.enquiries,
@@ -110,6 +121,7 @@ export async function resetDemoData() {
 // ==========================================================================
 
 async function commitOptimistic(applyLocal, operations) {
+  mutationEpoch += 1;
   applyLocal();
   saveCachedDataset({
     enquiries: state.enquiries,
@@ -117,7 +129,11 @@ async function commitOptimistic(applyLocal, operations) {
     sessions: state.sessions,
     payments: state.payments,
   });
-  setState({ syncStatus: 'syncing', lastError: '' });
+  setState({
+    syncStatus: 'syncing',
+    pendingSyncCount: getPendingQueue().length + (isMockMode() ? 0 : operations.length),
+    lastError: '',
+  });
 
   try {
     await syncMutations(operations);
@@ -374,6 +390,75 @@ export async function markPaymentPaid(paymentId, mode, adjustedAmount) {
       state.payments = state.payments.map((p) => (p.Payment_ID === paymentId ? updated : p));
     },
     [{ entity: 'payments', type: 'upsert', idField: 'Payment_ID', record: updated }]
+  );
+}
+
+export async function deleteEnquiry(enquiryId) {
+  const existing = state.enquiries.find((e) => e.Enquiry_ID === enquiryId);
+  if (!existing) return { ok: false, error: 'Enquiry not found' };
+
+  return commitOptimistic(
+    () => {
+      state.enquiries = state.enquiries.filter((e) => e.Enquiry_ID !== enquiryId);
+    },
+    [{ entity: 'enquiries', type: 'delete', idField: 'Enquiry_ID', record: { Enquiry_ID: enquiryId } }]
+  );
+}
+
+export async function deleteSession(sessionId) {
+  const existing = state.sessions.find((s) => s.Session_ID === sessionId);
+  if (!existing) return { ok: false, error: 'Session not found' };
+
+  const linkedPayments = state.payments.filter((p) => p.Session_ID === sessionId);
+  const ops = [
+    { entity: 'sessions', type: 'delete', idField: 'Session_ID', record: { Session_ID: sessionId } },
+    ...linkedPayments.map((p) => ({
+      entity: 'payments',
+      type: 'delete',
+      idField: 'Payment_ID',
+      record: { Payment_ID: p.Payment_ID },
+    })),
+  ];
+
+  return commitOptimistic(
+    () => {
+      state.sessions = state.sessions.filter((s) => s.Session_ID !== sessionId);
+      state.payments = state.payments.filter((p) => p.Session_ID !== sessionId);
+    },
+    ops
+  );
+}
+
+export async function deleteClient(clientId) {
+  const existing = state.clients.find((c) => c.Client_ID === clientId);
+  if (!existing) return { ok: false, error: 'Client not found' };
+
+  const clientSessions = state.sessions.filter((s) => s.Client_ID === clientId);
+  const clientPayments = state.payments.filter((p) => p.Client_ID === clientId);
+  const ops = [
+    { entity: 'clients', type: 'delete', idField: 'Client_ID', record: { Client_ID: clientId } },
+    ...clientSessions.map((s) => ({
+      entity: 'sessions',
+      type: 'delete',
+      idField: 'Session_ID',
+      record: { Session_ID: s.Session_ID },
+    })),
+    ...clientPayments.map((p) => ({
+      entity: 'payments',
+      type: 'delete',
+      idField: 'Payment_ID',
+      record: { Payment_ID: p.Payment_ID },
+    })),
+  ];
+
+  return commitOptimistic(
+    () => {
+      state.clients = state.clients.filter((c) => c.Client_ID !== clientId);
+      state.sessions = state.sessions.filter((s) => s.Client_ID !== clientId);
+      state.payments = state.payments.filter((p) => p.Client_ID !== clientId);
+      if (state.selectedClientId === clientId) state.selectedClientId = null;
+    },
+    ops
   );
 }
 
