@@ -977,6 +977,28 @@ export function openSettingsSheet() {
 
   const saveBtn = el('button', { type: 'submit', className: 'btn btn--primary btn--full' }, 'Save Settings');
 
+  const refreshAllBtn = el(
+    'button',
+    {
+      type: 'button',
+      className: 'btn btn--soft btn--full',
+      onClick: async () => {
+        refreshAllBtn.disabled = true;
+        refreshAllBtn.textContent = 'Refreshing all data...';
+        await refreshFromBackend();
+        refreshAllBtn.disabled = false;
+        refreshAllBtn.textContent = 'Refresh All Data Now';
+        if (state.syncStatus === 'idle') {
+          closeSheet();
+          showToast('All data refreshed');
+        } else {
+          showToast(state.lastError || 'Could not refresh right now', { isError: true });
+        }
+      },
+    },
+    'Refresh All Data Now'
+  );
+
   const resetBtn = el(
     'button',
     {
@@ -1070,6 +1092,7 @@ export function openSettingsSheet() {
     ),
     errorNode,
     saveBtn,
+    refreshAllBtn,
     useMock ? resetBtn : null
   );
 

@@ -4,8 +4,9 @@ import {
   openEditSessionNotesSheet,
   openMarkDoneSheet,
   openMarkPaidSheet,
+  showToast,
 } from '../components/sheets.js';
-import { getClientById, getClientStats, setState, state } from '../store.js';
+import { deleteClient, getClientById, getClientStats, setState, state } from '../store.js';
 import {
   buildWhatsAppUrl,
   el,
@@ -272,7 +273,32 @@ function renderClientProfile(client) {
             onClick: () => openEditClientSheet(client),
           },
           'Edit Intake & Fee'
-        )
+        ),
+        (() => {
+          let armed = false;
+          const rmBtn = el(
+            'button',
+            {
+              type: 'button',
+              className: 'btn btn--outline btn--full',
+              style: 'color: var(--alert-ink); border-color: var(--alert-border);',
+              onClick: async () => {
+                if (!armed) {
+                  armed = true;
+                  rmBtn.textContent = 'Tap again to permanently remove client';
+                  rmBtn.style.background = 'var(--alert-bg)';
+                  return;
+                }
+                rmBtn.disabled = true;
+                rmBtn.textContent = 'Removing...';
+                await deleteClient(client.Client_ID);
+                showToast(`${client.Name} removed`);
+              },
+            },
+            'Remove Client'
+          );
+          return rmBtn;
+        })()
       )
     )
   );
