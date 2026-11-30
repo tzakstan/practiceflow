@@ -595,8 +595,12 @@ a:focus-visible {
 .stat-tile--success .stat-value { color: var(--success-ink); }
 
 .section-block {
-  margin-bottom: 26px;
+  margin-bottom: 14px;
   scroll-margin-top: 84px;
+}
+
+.section-block.is-expanded {
+  margin-bottom: 24px;
 }
 
 .section-head {
@@ -607,17 +611,51 @@ a:focus-visible {
   margin-bottom: 12px;
 }
 
-/* Highlighted Category Header Banner */
+/* Highlighted Collapsible Category Header Button */
 .section-banner {
+  width: 100%;
+  min-height: 62px;
+  text-align: left;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 11px 14px;
-  margin-bottom: 12px;
+  padding: 12px 14px;
+  margin-bottom: 0;
   border-radius: var(--radius-md);
   border: 1px solid var(--border);
   box-shadow: var(--shadow-sm);
+  transition: transform 0.12s var(--ease-out), box-shadow 0.15s ease;
+}
+
+.section-banner:active {
+  transform: scale(0.985);
+}
+
+.section-block.is-expanded .section-banner {
+  margin-bottom: 12px;
+}
+
+.section-banner-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.section-chevron {
+  display: inline-grid;
+  place-items: center;
+  transition: transform 0.2s var(--ease-out);
+  opacity: 0.78;
+}
+
+.section-banner[aria-expanded="true"] .section-chevron {
+  transform: rotate(180deg);
+}
+
+.section-panel {
+  animation: fade-in 0.18s ease-out;
 }
 
 .section-banner-left {

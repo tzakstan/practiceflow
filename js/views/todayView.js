@@ -50,18 +50,33 @@ const RUPEE_ICON = `
 `;
 
 const CHECK_ICON = `<polyline points="20 6 9 17 4 12"/>`;
+const CHEVRON_ICON = `<polyline points="6 9 12 15 18 9"/>`;
 
-function scrollToSection(id) {
-  const target = document.getElementById(id);
-  if (target) {
-    target.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  }
+function toggleTodayCategory(key) {
+  const next = state.expandedTodayCategory === key ? null : key;
+  setState({ expandedTodayCategory: next });
 }
 
-function buildCategoryHeader({ variant, iconPath, title, subtitle, countLabel }) {
+function openTodayCategory(key, sectionId) {
+  setState({ expandedTodayCategory: key });
+  requestAnimationFrame(() => {
+    const target = document.getElementById(sectionId);
+    if (target) {
+      target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  });
+}
+
+function buildCategoryHeader({ key, panelId, variant, iconPath, title, subtitle, countLabel, isExpanded }) {
   return el(
-    'div',
-    { className: `section-banner section-banner--${variant}` },
+    'button',
+    {
+      type: 'button',
+      className: `section-banner section-banner--${variant}`,
+      'aria-expanded': String(isExpanded),
+      'aria-controls': panelId,
+      onClick: () => toggleTodayCategory(key),
+    },
     el(
       'div',
       { className: 'section-banner-left' },
@@ -73,7 +88,12 @@ function buildCategoryHeader({ variant, iconPath, title, subtitle, countLabel })
         el('p', { className: 'section-banner-sub' }, subtitle)
       )
     ),
-    el('span', { className: 'section-pill-count tabular' }, countLabel)
+    el(
+      'div',
+      { className: 'section-banner-right' },
+      el('span', { className: 'section-pill-count tabular' }, countLabel),
+      el('span', { className: 'section-chevron', 'aria-hidden': 'true' }, svgIcon(CHEVRON_ICON, 18))
+    )
   );
 }
 
@@ -102,7 +122,12 @@ export function renderTodayView() {
 
   const root = el('div');
 
-  // Top Tappable Color-Coded Summary Tiles (each matches its category below)
+  const expanded = state.expandedTodayCategory;
+  const sessionsExpanded = expanded === 'sessions';
+  const followupsExpanded = expanded === 'followups';
+  const paymentsExpanded = expanded === 'payments';
+
+  // Top Tappable Color-Coded Summary Tiles (tapping opens & scrolls to that category)
   root.appendChild(
     el(
       'section',
@@ -112,7 +137,7 @@ export function renderTodayView() {
         {
           type: 'button',
           className: 'stat-tile stat-tile--sessions',
-          onClick: () => scrollToSection('section-sessions'),
+          onClick: () => openTodayCategory('sessions', 'section-sessions'),
         },
         el(
           'div',
@@ -128,7 +153,7 @@ export function renderTodayView() {
         {
           type: 'button',
           className: 'stat-tile stat-tile--followups',
-          onClick: () => scrollToSection('section-followups'),
+          onClick: () => openTodayCategory('followups', 'section-followups'),
         },
         el(
           'div',
@@ -144,7 +169,7 @@ export function renderTodayView() {
         {
           type: 'button',
           className: 'stat-tile stat-tile--payments',
-          onClick: () => scrollToSection('section-payments'),
+          onClick: () => openTodayCategory('payments', 'section-payments'),
         },
         el(
           'div',
@@ -285,27 +310,42 @@ export function renderTodayView() {
   root.appendChild(
     el(
       'section',
-      { id: 'section-sessions', className: 'section-block' },
+      { id: 'section-sessions', className: `section-block ${sessionsExpanded ? 'is-expanded' : ''}` },
       buildCategoryHeader({
+        key: 'sessions',
+        panelId: 'panel-sessions',
         variant: 'sessions',
         iconPath: CALENDAR_ICON,
         title: "Today's Sessions",
-        subtitle: 'Chronological schedule',
+        subtitle: todaysSessions.length
+          ? `${completedTodayCount}/${todaysSessions.length} completed · tap to ${sessionsExpanded ? 'minimise' : 'view'}`
+          : `Tap to ${sessionsExpanded ? 'minimise' : 'book or view'}`,
         countLabel: `${todaysSessions.length} ${todaysSessions.length === 1 ? 'session' : 'sessions'}`,
+        isExpanded: sessionsExpanded,
       }),
-      todaysSessions.length
-        ? el(
-            'div',
-            { className: 'progress-strip' },
-            el(
+      el(
+        'div',
+        { id: 'panel-sessions', className: 'section-panel', hidden: !sessionsExpanded },
+        todaysSessions.length
+          ? el(
               'div',
-              { className: 'progress-rail', role: 'progressbar', 'aria-valuenow': String(pctDone), 'aria-valuemin': '0', 'aria-valuemax': '100' },
-              el('div', { className: 'progress-fill', style: `width: ${pctDone}%;` })
-            ),
-            el('span', { className: 'progress-label tabular' }, `${completedTodayCount}/${todaysSessions.length} done`)
-          )
-        : null,
-      sessionsStack
+              { className: 'progress-strip' },
+              el(
+                'div',
+                {
+                  className: 'progress-rail',
+                  role: 'progressbar',
+                  'aria-valuenow': String(pctDone),
+                  'aria-valuemin': '0',
+                  'aria-valuemax': '100',
+                },
+                el('div', { className: 'progress-fill', style: `width: ${pctDone}%;` })
+              ),
+              el('span', { className: 'progress-label tabular' }, `${completedTodayCount}/${todaysSessions.length} done`)
+            )
+          : null,
+        sessionsStack
+      )
     )
   );
 
@@ -406,15 +446,24 @@ export function renderTodayView() {
   root.appendChild(
     el(
       'section',
-      { id: 'section-followups', className: 'section-block' },
+      { id: 'section-followups', className: `section-block ${followupsExpanded ? 'is-expanded' : ''}` },
       buildCategoryHeader({
+        key: 'followups',
+        panelId: 'panel-followups',
         variant: 'followups',
         iconPath: FOLLOWUP_ICON,
         title: 'Follow-ups Due',
-        subtitle: 'Warm enquiry check-ins',
+        subtitle: followUpsDue.length
+          ? `Warm enquiry check-ins · tap to ${followupsExpanded ? 'minimise' : 'view'}`
+          : `All caught up · tap to ${followupsExpanded ? 'minimise' : 'view'}`,
         countLabel: `${followUpsDue.length} due`,
+        isExpanded: followupsExpanded,
       }),
-      followUpStack
+      el(
+        'div',
+        { id: 'panel-followups', className: 'section-panel', hidden: !followupsExpanded },
+        followUpStack
+      )
     )
   );
 
@@ -492,15 +541,24 @@ export function renderTodayView() {
   root.appendChild(
     el(
       'section',
-      { id: 'section-payments', className: 'section-block' },
+      { id: 'section-payments', className: `section-block ${paymentsExpanded ? 'is-expanded' : ''}` },
       buildCategoryHeader({
+        key: 'payments',
+        panelId: 'panel-payments',
         variant: 'payments',
         iconPath: RUPEE_ICON,
         title: 'Pending Payments',
-        subtitle: 'Session fees awaiting settlement',
+        subtitle: pendingPayments.length
+          ? `${pendingPayments.length} awaiting INR settlement · tap to ${paymentsExpanded ? 'minimise' : 'view'}`
+          : `No pending fees · tap to ${paymentsExpanded ? 'minimise' : 'view'}`,
         countLabel: formatINR(pendingTotal),
+        isExpanded: paymentsExpanded,
       }),
-      paymentsStack
+      el(
+        'div',
+        { id: 'panel-payments', className: 'section-panel', hidden: !paymentsExpanded },
+        paymentsStack
+      )
     )
   );
 

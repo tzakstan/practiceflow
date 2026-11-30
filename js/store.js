@@ -23,6 +23,7 @@ export const state = {
   lastError: '',
   lastSyncedAt: null,
   activeTab: 'today',
+  expandedTodayCategory: null, // null = all minimised by default; 'sessions' | 'followups' | 'payments'
   selectedClientId: null,
   enquiryFilter: 'needs_followup', // 'needs_followup' | 'new' | 'all'
   clientSearch: '',

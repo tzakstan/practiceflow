@@ -1124,7 +1124,7 @@ export function openSettingsSheet() {
     el(
       'p',
       { className: 'field-helper', style: 'text-align: center; margin: 4px 0 0;' },
-      'PracticeFlow · Build v6'
+      'PracticeFlow · Build v7'
     )
   );
 
