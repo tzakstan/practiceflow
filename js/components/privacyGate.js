@@ -113,7 +113,7 @@ export function mountPrivacyGate({ onUnlock }) {
 
   const card = el('div', { className: 'pin-card' },
     el('div', { className: 'pin-emblem' }, svgIcon(LOCK_ICON, 26)),
-    el('h1', { className: 'pin-title' }, 'PracticeFlow'),
+    el('h1', { className: 'pin-title' }, 'Therapist Manager'),
     el('p', { className: 'pin-subtitle' }, 'Enter your 4-digit privacy PIN'),
     dotsWrap,
     errorMsg,

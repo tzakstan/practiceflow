@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'practiceflow-v10';
+const CACHE_VERSION = 'practiceflow-v11';
 const STATIC_CACHE = `${CACHE_VERSION}-static`;
 const RUNTIME_CACHE = `${CACHE_VERSION}-runtime`;
 
@@ -116,7 +116,7 @@ self.addEventListener('fetch', (event) => {
 
 self.addEventListener('push', (event) => {
   let payload = {
-    title: 'PracticeFlow Reminder',
+    title: 'Therapist Manager Reminder',
     body: 'You have an upcoming counselling task.',
     tag: 'practiceflow-reminder',
     url: './',

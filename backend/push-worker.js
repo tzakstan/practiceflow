@@ -1,5 +1,5 @@
 /**
- * PracticeFlow — Stateless Web Push Relay Worker (Cloudflare Workers Free Tier)
+ * Therapist Manager — Stateless Web Push Relay Worker (Cloudflare Workers Free Tier)
  * ---------------------------------------------------------------------------
  * Zero dependencies. Uses native Web Crypto (ECDSA P-256 VAPID + ECDH/HKDF/AES-GCM RFC 8291).
  *
@@ -49,7 +49,7 @@ export default {
         }
 
         const payloadJson = JSON.stringify({
-          title: notification?.title || 'PracticeFlow Reminder',
+          title: notification?.title || 'Therapist Manager Reminder',
           body: notification?.body || '',
           tag: notification?.tag || 'practiceflow-reminder',
           url: notification?.url || './',

@@ -1452,7 +1452,7 @@ export function openSettingsSheet() {
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = `practiceflow-backup-${todayISO()}.json`;
+        a.download = `therapist-manager-backup-${todayISO()}.json`;
         document.body.appendChild(a);
         a.click();
         a.remove();
@@ -1590,7 +1590,7 @@ export function openSettingsSheet() {
     el(
       'p',
       { className: 'field-helper', style: 'text-align: center; margin: 4px 0 0;' },
-      'PracticeFlow · Build v10'
+      'Therapist Manager · Build v11'
     )
   );
 

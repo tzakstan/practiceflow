@@ -246,5 +246,5 @@ installBtn.addEventListener('click', async () => {
 
 window.addEventListener('appinstalled', () => {
   installBtn.hidden = true;
-  showToast('PracticeFlow added to Home Screen');
+  showToast('Therapist Manager added to Home Screen');
 });

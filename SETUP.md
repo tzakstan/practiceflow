@@ -1,6 +1,6 @@
-# PracticeFlow Setup Guide
+# Therapist Manager Setup Guide
 
-PracticeFlow runs in **Demo Mode** out of the box (using realistic sample counselling data in Indian Rupees `₹`) so you can test every screen on your phone immediately.
+Therapist Manager runs in **Demo Mode** out of the box (using realistic sample counselling data in Indian Rupees `₹`) so you can test every screen on your phone immediately.
 
 When you are ready to connect your own private Google Sheet, follow these 4 simple steps once—afterward, you never need to open Google Sheets again.
 
@@ -41,10 +41,10 @@ When you are ready to connect your own private Google Sheet, follow these 4 simp
 
 ---
 
-## Step 4: Connect PracticeFlow & Install on Your Phone
+## Step 4: Connect Therapist Manager & Install on Your Phone
 
 ### Option A — Directly inside the App (No Code Editing)
-1. Open PracticeFlow and enter the default PIN **`1234`**.
+1. Open Therapist Manager and enter the default PIN **`1234`**.
 2. Tap the **Settings** gear icon (top right).
 3. Switch **Data Source** to **Live Google Sheets**.
 4. Paste your **Apps Script Web App URL** and your **API Secret Token**.
@@ -87,8 +87,8 @@ Because PracticeFlow uses zero build tools, you can deploy the `practiceflow/` f
    - Near the top, paste your Worker URL into `PUSH_WORKER_URL` (e.g. `'https://practiceflow-push.<your-name>.workers.dev'`), and `PUSH_RELAY_SECRET` if you set one.
    - Press **Ctrl + S**, select **`setupPushNotifications`** in the toolbar dropdown, and click **Run**.
    - Click **Deploy → Manage deployments → Edit → New version → Deploy**.
-6. On your phone: open PracticeFlow (pinned to Home Screen on iPhone, or Chrome/PWA on Android) → open **Settings** → tap **Turn on notifications** → tap **Send me a test**.
-   - Once enabled, PracticeFlow sends a **Morning Practice Brief** (~8:00 AM) and **Upcoming Session Reminders** (~30 mins before each scheduled session) even when the app is closed!
+6. On your phone: open Therapist Manager (pinned to Home Screen on iPhone, or Chrome/PWA on Android) → open **Settings** → tap **Turn on notifications** → tap **Send me a test**.
+   - Once enabled, Therapist Manager sends a **Morning Practice Brief** (~8:00 AM) and per-item **Session / Follow-up Reminders** even when the app is closed!
 
 ---
 

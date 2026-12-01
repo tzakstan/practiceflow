@@ -1,7 +1,7 @@
 /**
- * PracticeFlow — Google Apps Script Backend
+ * Therapist Manager — Google Apps Script Backend
  * ---------------------------------------------------------------------------
- * Backs the PracticeFlow PWA with 4 structured Google Sheets tabs:
+ * Backs the Therapist Manager PWA with 4 structured Google Sheets tabs:
  *   - Enquiries
  *   - Clients
  *   - Sessions
@@ -172,8 +172,8 @@ function setupDatabase() {
     props.setProperty(SECRET_PROP_KEY, token);
   }
 
-  Logger.log('PracticeFlow database setup complete.');
-  Logger.log('Your API Secret Token (paste into PracticeFlow Settings): ' + token);
+  Logger.log('Therapist Manager database setup complete.');
+  Logger.log('Your API Secret Token (paste into Therapist Manager Settings): ' + token);
 }
 
 /**
@@ -305,7 +305,7 @@ function doPost(e) {
 
     if (action === 'testPush') {
       var testRes = dispatchPushNotification_(ss, {
-        title: 'PracticeFlow Reminder Test',
+        title: 'Therapist Manager Reminder Test',
         body: 'Closed-app reminders are active on this phone.',
         tag: 'practiceflow-test',
         url: './',
@@ -705,7 +705,7 @@ function sendScheduledReminders() {
       if (pendingTotal > 0) parts.push('₹' + Math.round(pendingTotal).toLocaleString('en-IN') + ' pending');
 
       dispatchPushNotification_(ss, {
-        title: 'Good morning — PracticeFlow',
+        title: 'Good morning — Therapist Manager',
         body: parts.join(' · '),
         tag: morningKey,
         url: './',

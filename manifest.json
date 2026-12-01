@@ -1,6 +1,6 @@
 {
-  "name": "PracticeFlow — Counselling Practice Manager",
-  "short_name": "PracticeFlow",
+  "name": "Therapist Manager — Counselling Practice Manager",
+  "short_name": "Therapist Manager",
   "description": "Calm, zero-friction counselling practice manager for enquiries, sessions, case history, and INR payments.",
   "start_url": "./",
   "scope": "./",

@@ -185,7 +185,7 @@ export async function sendTestNotification() {
 
   // Fallback local Service Worker notification test (works in Demo Mode or before Worker setup)
   const reg = await navigator.serviceWorker.ready;
-  await reg.showNotification('PracticeFlow Test Reminder', {
+  await reg.showNotification('Therapist Manager Test Reminder', {
     body: 'Notifications work on this phone. Connect the Push Worker in SETUP.md for closed-app reminders.',
     icon: './assets/icons/icon-192.png',
     badge: './assets/icons/icon-192.png',
@@ -360,7 +360,7 @@ export function createNotificationCard({ mode = 'settings', onUpdated } = {}) {
             el(
               'span',
               { className: 'field-helper' },
-              'Get 30-min session alerts and a morning brief on this phone, even when PracticeFlow is closed.'
+              'Get 30-min session alerts and a morning brief on this phone, even when Therapist Manager is closed.'
             )
           )
         ),
@@ -399,7 +399,7 @@ export function createNotificationCard({ mode = 'settings', onUpdated } = {}) {
             el(
               'span',
               { className: 'field-helper' },
-              'On iPhone: tap Share → Add to Home Screen, then open PracticeFlow from your Home Screen to turn on notifications.'
+              'On iPhone: tap Share → Add to Home Screen, then open Therapist Manager from your Home Screen to turn on notifications.'
             )
           ),
           dismissBtn
