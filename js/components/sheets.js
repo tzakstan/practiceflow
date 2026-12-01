@@ -12,6 +12,7 @@ import {
   markPaymentPaid,
   markSessionDone,
   refreshFromBackend,
+  rescheduleSession,
   resetDemoData,
   state,
   updateClient,
@@ -1215,6 +1216,140 @@ export function openEditClientSheet(client) {
   openSheet(`Edit ${client.Name}`, form);
 }
 
+export function openRescheduleSessionSheet(session) {
+  const client = state.clients.find((c) => c.Client_ID === session.Client_ID);
+  const linkedPayment = state.payments.find((p) => p.Session_ID === session.Session_ID);
+
+  const dateInput = el('input', { type: 'date', className: 'input', value: session.Date || todayISO() });
+  const timeInput = el('input', { type: 'time', className: 'input', value: session.Time || '16:30' });
+
+  const quickDates = el(
+    'div',
+    { className: 'fee-presets' },
+    ...[
+      { label: 'Today', days: 0 },
+      { label: 'Tomorrow', days: 1 },
+      { label: 'In 3 days', days: 3 },
+      { label: 'Next week', days: 7 },
+    ].map((d) =>
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'chip-btn',
+          onClick: () => {
+            dateInput.value = addDaysISO(d.days);
+          },
+        },
+        d.label
+      )
+    )
+  );
+
+  let selectedMode = session.Mode || 'Online';
+  const btnOnline = el(
+    'button',
+    { type: 'button', className: `seg-btn ${selectedMode === 'Online' ? 'is-active' : ''}` },
+    'Online'
+  );
+  const btnInPerson = el(
+    'button',
+    { type: 'button', className: `seg-btn ${selectedMode === 'In-Person' ? 'is-active' : ''}` },
+    'In-Person'
+  );
+  function setMode(m) {
+    selectedMode = m;
+    btnOnline.classList.toggle('is-active', m === 'Online');
+    btnInPerson.classList.toggle('is-active', m === 'In-Person');
+  }
+  btnOnline.addEventListener('click', () => setMode('Online'));
+  btnInPerson.addEventListener('click', () => setMode('In-Person'));
+
+  const durationField = createDurationField({
+    label: 'Session Duration (Minutes)',
+    initialMins: session.Duration || 60,
+  });
+
+  const canEditFee = !linkedPayment || linkedPayment.Status !== 'Paid';
+  const feeField = canEditFee
+    ? createFlexibleFeeField({
+        label: 'Session Fee (INR ₹)',
+        helper: 'Adjust freely if needed for the rescheduled slot.',
+        initialFee: linkedPayment ? linkedPayment.Amount : client?.Standard_Fee ?? 1500,
+      })
+    : null;
+
+  const notifyField = createNotifyBeforeField({
+    label: 'Phone Notification Reminder',
+    options: SESSION_NOTIFY_OPTIONS,
+    initialValue: session.Notify_Before || '30',
+  });
+
+  const saveBtn = el('button', { type: 'submit', className: 'btn btn--primary btn--full' }, 'Save Rescheduled Time');
+  const delBtn = createConfirmDeleteButton({
+    label: 'Cancel & Delete Session',
+    confirmLabel: 'Tap again to permanently delete session',
+    onConfirm: async () => {
+      await deleteSession(session.Session_ID);
+      closeSheet();
+      showToast('Session cancelled and deleted');
+    },
+  });
+
+  const form = el(
+    'form',
+    {
+      className: 'form-stack',
+      onSubmit: async (e) => {
+        e.preventDefault();
+        if (feeField && !feeField.validateRequired()) return;
+        saveBtn.disabled = true;
+        saveBtn.textContent = 'Saving...';
+        await rescheduleSession(session.Session_ID, {
+          date: dateInput.value,
+          time: timeInput.value,
+          mode: selectedMode,
+          duration: durationField.getValue(),
+          feeAmount: feeField ? feeField.getValue() : undefined,
+          notifyBefore: notifyField.getValue(),
+        });
+        closeSheet();
+        showToast(`Rescheduled to ${formatDateTime(dateInput.value, timeInput.value)}`);
+      },
+    },
+    el(
+      'div',
+      { className: 'card', style: 'background: var(--bg-canvas);' },
+      el('strong', {}, session.Client_Name),
+      el(
+        'div',
+        { className: 'card-meta' },
+        `Current: ${formatDateTime(session.Date, session.Time)} · ${session.Mode}`
+      )
+    ),
+    el(
+      'div',
+      { className: 'field-row' },
+      el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'New Date'), dateInput),
+      el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'New Time'), timeInput)
+    ),
+    quickDates,
+    el(
+      'div',
+      { className: 'field' },
+      el('label', { className: 'field-label' }, 'Session Mode'),
+      el('div', { className: 'segmented' }, btnOnline, btnInPerson)
+    ),
+    durationField.wrapper,
+    feeField ? feeField.wrapper : null,
+    notifyField.wrapper,
+    saveBtn,
+    delBtn
+  );
+
+  openSheet('Reschedule Session', form);
+}
+
 export function openEditSessionNotesSheet(session) {
   const durationField = createDurationField({
     label: 'Session Duration (Minutes)',
@@ -1590,7 +1725,7 @@ export function openSettingsSheet() {
     el(
       'p',
       { className: 'field-helper', style: 'text-align: center; margin: 4px 0 0;' },
-      'Therapist Manager · Build v11'
+      'Therapist Manager · Build v12'
     )
   );
 

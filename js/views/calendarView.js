@@ -5,6 +5,7 @@ import {
   openEditSessionNotesSheet,
   openMarkDoneSheet,
   openNewEnquirySheet,
+  openRescheduleSessionSheet,
   openUpdateEnquirySheet,
 } from '../components/sheets.js';
 import { setState, state } from '../store.js';
@@ -290,7 +291,18 @@ export function renderCalendarView() {
                   onClick: () => openEditSessionNotesSheet(ses),
                 },
                 'Session Notes'
+              ),
+          !isDone
+            ? el(
+                'button',
+                {
+                  type: 'button',
+                  className: 'btn btn--outline',
+                  onClick: () => openRescheduleSessionSheet(ses),
+                },
+                'Reschedule'
               )
+            : null
         )
       )
     );

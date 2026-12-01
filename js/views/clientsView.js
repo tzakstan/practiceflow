@@ -6,6 +6,7 @@ import {
   openMarkDoneSheet,
   openMarkPaidSheet,
   openNewClientSheet,
+  openRescheduleSessionSheet,
   showToast,
 } from '../components/sheets.js';
 import {
@@ -541,9 +542,20 @@ function renderClientProfile(client) {
                 {
                   type: 'button',
                   className: 'btn btn--outline',
+                  onClick: () => openRescheduleSessionSheet(ses),
+                },
+                'Reschedule'
+              )
+            : null,
+          ses.Status !== 'Done'
+            ? el(
+                'button',
+                {
+                  type: 'button',
+                  className: 'btn btn--outline',
                   onClick: () => openEditSessionNotesSheet(ses),
                 },
-                'Edit / Delete'
+                'Notes / Delete'
               )
             : null,
           pay && !isPaid

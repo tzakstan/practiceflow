@@ -431,6 +431,53 @@ export async function updateSessionNotes(sessionId, { sessionNotes, nextSteps, d
   );
 }
 
+export async function rescheduleSession(
+  sessionId,
+  { date, time, mode, duration, feeAmount, notifyBefore }
+) {
+  const session = state.sessions.find((s) => s.Session_ID === sessionId);
+  if (!session) return { ok: false, error: 'Session not found' };
+
+  const updatedSession = {
+    ...session,
+    Date: date || session.Date,
+    Time: time || session.Time,
+    Mode: mode || session.Mode,
+    Duration:
+      duration !== undefined
+        ? parseDurationMins(duration, parseDurationMins(session.Duration, 60))
+        : parseDurationMins(session.Duration, 60),
+    Notify_Before:
+      notifyBefore !== undefined ? String(notifyBefore) : session.Notify_Before ?? '30',
+  };
+
+  const existingPayment = state.payments.find((p) => p.Session_ID === sessionId);
+  const ops = [{ entity: 'sessions', type: 'upsert', idField: 'Session_ID', record: updatedSession }];
+
+  let updatedPayment = null;
+  if (existingPayment && existingPayment.Status !== 'Paid' && feeAmount !== undefined) {
+    updatedPayment = {
+      ...existingPayment,
+      Amount: parseFeeINR(feeAmount, existingPayment.Amount),
+    };
+    ops.push({ entity: 'payments', type: 'upsert', idField: 'Payment_ID', record: updatedPayment });
+  }
+
+  return commitOptimistic(
+    () => {
+      state.sessions = state.sessions.map((s) =>
+        s.Session_ID === sessionId ? updatedSession : s
+      );
+      if (updatedPayment) {
+        state.payments = state.payments.map((p) =>
+          p.Payment_ID === updatedPayment.Payment_ID ? updatedPayment : p
+        );
+      }
+    },
+    ops
+  );
+}
+
 export async function markPaymentPaid(paymentId, mode, adjustedAmount) {
   const existing = state.payments.find((p) => p.Payment_ID === paymentId);
   if (!existing) return { ok: false, error: 'Payment not found' };
