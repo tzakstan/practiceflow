@@ -24,6 +24,9 @@ export const state = {
   lastSyncedAt: null,
   activeTab: 'today',
   expandedTodayCategory: null, // null = all minimised by default; 'sessions' | 'followups' | 'payments'
+  calendarYear: null,
+  calendarMonth: null,
+  selectedCalendarDate: null,
   selectedClientId: null,
   enquiryFilter: 'needs_followup', // 'needs_followup' | 'new' | 'all'
   clientSearch: '',
@@ -155,7 +158,7 @@ async function commitOptimistic(applyLocal, operations) {
   }
 }
 
-export async function addEnquiry({ name, phone, briefConcern, followUpDate, notes = '' }) {
+export async function addEnquiry({ name, phone, briefConcern, followUpDate, notes = '', notifyBefore = 'morning' }) {
   const record = {
     Enquiry_ID: generateId('ENQ'),
     Date: todayISO(),
@@ -165,6 +168,7 @@ export async function addEnquiry({ name, phone, briefConcern, followUpDate, note
     Status: 'New',
     FollowUp_Date: followUpDate || addDaysISO(1),
     Notes: notes.trim(),
+    Notify_Before: notifyBefore || 'morning',
   };
 
   return commitOptimistic(
@@ -279,7 +283,15 @@ export async function updateClient(clientId, patch) {
 /**
  * Books a session and creates a linked Pending Payment record with the flexible INR fee.
  */
-export async function bookSession({ clientId, date, time, mode, feeAmount, duration = 60 }) {
+export async function bookSession({
+  clientId,
+  date,
+  time,
+  mode,
+  feeAmount,
+  duration = 60,
+  notifyBefore = '30',
+}) {
   const client = state.clients.find((c) => c.Client_ID === clientId);
   if (!client) return { ok: false, error: 'Please select a client' };
 
@@ -296,6 +308,7 @@ export async function bookSession({ clientId, date, time, mode, feeAmount, durat
     Session_Notes: '',
     Next_Steps: '',
     Duration: resolvedDuration,
+    Notify_Before: String(notifyBefore ?? '30'),
   };
 
   const paymentRecord = {
@@ -394,7 +407,7 @@ export async function markSessionDone(
   );
 }
 
-export async function updateSessionNotes(sessionId, { sessionNotes, nextSteps, duration }) {
+export async function updateSessionNotes(sessionId, { sessionNotes, nextSteps, duration, notifyBefore }) {
   const session = state.sessions.find((s) => s.Session_ID === sessionId);
   if (!session) return { ok: false, error: 'Session not found' };
 
@@ -404,6 +417,8 @@ export async function updateSessionNotes(sessionId, { sessionNotes, nextSteps, d
       duration !== undefined
         ? parseDurationMins(duration, parseDurationMins(session.Duration, 60))
         : parseDurationMins(session.Duration, 60),
+    Notify_Before:
+      notifyBefore !== undefined ? String(notifyBefore) : session.Notify_Before ?? '30',
     Session_Notes: (sessionNotes ?? '').trim(),
     Next_Steps: (nextSteps ?? '').trim(),
   };
@@ -600,11 +615,29 @@ export function getClientStats(clientId) {
     }
   }
 
+  const today = todayISO();
+  const client = getClientById(clientId);
+  const hasUpcomingSession = sessions.some((s) => s.Status === 'Scheduled' && s.Date >= today);
+  let daysSinceLastSession = null;
+  if (sessions.length && sessions[0].Date) {
+    const diffMs = new Date(`${today}T00:00:00`) - new Date(`${sessions[0].Date}T00:00:00`);
+    daysSinceLastSession = Math.max(0, Math.round(diffMs / 86400000));
+  }
+  const needsCheckIn = Boolean(
+    client &&
+      client.Status === 'Active' &&
+      !hasUpcomingSession &&
+      daysSinceLastSession !== null &&
+      daysSinceLastSession >= 21
+  );
+
   return {
     totalSessions: sessions.length,
     completedSessions: sessions.filter((s) => s.Status === 'Done').length,
     balanceDue,
     sessions,
     paymentsBySession,
+    daysSinceLastSession,
+    needsCheckIn,
   };
 }

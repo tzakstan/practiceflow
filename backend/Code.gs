@@ -28,6 +28,7 @@ var SCHEMA = {
       'Status',
       'FollowUp_Date',
       'Notes',
+      'Notify_Before',
     ],
     textCols: [1, 2, 4, 7],
     inrCols: [],
@@ -62,6 +63,7 @@ var SCHEMA = {
       'Session_Notes',
       'Next_Steps',
       'Duration',
+      'Notify_Before',
     ],
     textCols: [1, 2, 4, 5],
     inrCols: [],
@@ -427,18 +429,19 @@ function applyOperation_(ss, op) {
     return String(val);
   });
 
-  if (existingRowIdx > 0) {
-    // Ensure trailing header exists (e.g., Duration added after initial setup)
-    if (!sheet.getRange(1, def.headers.length).getValue()) {
-      sheet.getRange(1, def.headers.length).setValue(def.headers[def.headers.length - 1]);
+  // Backfill any newly added trailing headers (e.g., Duration, Notify_Before) on existing sheets
+  var currentHeaders = sheet.getRange(1, 1, 1, def.headers.length).getValues()[0];
+  for (var h = 0; h < def.headers.length; h++) {
+    if (!currentHeaders[h]) {
+      sheet.getRange(1, h + 1).setValue(def.headers[h]);
     }
+  }
+
+  if (existingRowIdx > 0) {
     var targetRange = sheet.getRange(existingRowIdx, 1, 1, def.headers.length);
     applyColumnFormats_(sheet, existingRowIdx, def);
     targetRange.setValues([rowValues]);
   } else {
-    if (!sheet.getRange(1, def.headers.length).getValue()) {
-      sheet.getRange(1, def.headers.length).setValue(def.headers[def.headers.length - 1]);
-    }
     var newRowIdx = Math.max(lastRow + 1, 2);
     applyColumnFormats_(sheet, newRowIdx, def);
     sheet.getRange(newRowIdx, 1, 1, def.headers.length).setValues([rowValues]);
@@ -643,7 +646,10 @@ function dispatchPushNotification_(ss, notification) {
 /**
  * Runs every 15 minutes via Apps Script trigger:
  *   1. Sends a Morning Practice Brief once daily between 08:00 and 08:45.
- *   2. Sends a 15-40 minute pre-session reminder for each scheduled session today.
+ *   2. Sends per-session reminders matching each session's Notify_Before setting
+ *      (15 mins, 30 mins, 1 hr, 2 hrs, or 1 day before).
+ *   3. Sends per-enquiry follow-up reminders matching each enquiry's Notify_Before setting
+ *      (same morning or 1 day before).
  */
 function sendScheduledReminders() {
   var props = PropertiesService.getScriptProperties();
@@ -655,6 +661,8 @@ function sendScheduledReminders() {
   var tz = ss.getSpreadsheetTimeZone();
   var now = new Date();
   var todayStr = Utilities.formatDate(now, tz, 'yyyy-MM-dd');
+  var tomorrowDate = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+  var tomorrowStr = Utilities.formatDate(tomorrowDate, tz, 'yyyy-MM-dd');
   var hour = Number(Utilities.formatDate(now, tz, 'H'));
   var minute = Number(Utilities.formatDate(now, tz, 'm'));
   var nowMinutes = hour * 60 + minute;
@@ -706,23 +714,72 @@ function sendScheduledReminders() {
     sentMap[morningKey] = true;
   }
 
-  // 2. Upcoming Session Alert (15 to 40 mins before session start)
-  todaysScheduled.forEach(function (ses) {
-    var m = String(ses.Time || '').match(/^(\d{1,2}):(\d{2})/);
-    if (!m) return;
-    var sesMinutes = Number(m[1]) * 60 + Number(m[2]);
-    var diff = sesMinutes - nowMinutes;
-    var sesKey = 'ses:' + ses.Session_ID + ':' + todayStr;
-    if (!sentMap[sesKey] && diff >= 15 && diff <= 40) {
+  // 2. Per-Session Reminders respecting Notify_Before (15, 30, 60, 120, 1440 mins, or 0/off)
+  sessions.forEach(function (ses) {
+    if (ses.Status !== 'Scheduled' || !ses.Date || !ses.Time) return;
+    var notifyRaw = String(ses.Notify_Before !== undefined && ses.Notify_Before !== '' ? ses.Notify_Before : '30').trim().toLowerCase();
+    if (notifyRaw === '0' || notifyRaw === 'off' || notifyRaw === 'none') return;
+
+    var leadMins = Number(notifyRaw);
+    if (isNaN(leadMins) || leadMins <= 0) leadMins = 30;
+
+    var timeMatch = String(ses.Time).match(/^(\d{1,2}):(\d{2})/);
+    if (!timeMatch) return;
+    var hhmm = ('0' + timeMatch[1]).slice(-2) + ':' + timeMatch[2];
+    var sesDateObj;
+    try {
+      sesDateObj = Utilities.parseDate(ses.Date + ' ' + hhmm, tz, 'yyyy-MM-dd HH:mm');
+    } catch (e) {
+      return;
+    }
+
+    var diffMins = Math.round((sesDateObj.getTime() - now.getTime()) / 60000);
+    var minWin = Math.max(0, leadMins - 15);
+    var maxWin = leadMins + 15;
+    var sesKey = 'ses:' + ses.Session_ID + ':' + leadMins + ':' + todayStr;
+
+    if (!sentMap[sesKey] && diffMins >= minWin && diffMins <= maxWin) {
+      var leadText =
+        leadMins >= 1440
+          ? 'Tomorrow'
+          : leadMins >= 60
+          ? 'In ~' + Math.round(diffMins / 60) + ' hr' + (Math.round(diffMins / 60) > 1 ? 's' : '')
+          : 'In ~' + diffMins + ' mins';
       dispatchPushNotification_(ss, {
-        title: 'Session in ~' + diff + ' mins: ' + ses.Client_Name,
-        body: formatTime12_(ses.Time) + ' · ' + (ses.Mode || 'Session'),
+        title: leadText + ': ' + ses.Client_Name,
+        body: (ses.Date === todayStr ? 'Today ' : ses.Date + ' ') + formatTime12_(ses.Time) + ' · ' + (ses.Mode || 'Session'),
         tag: sesKey,
         url: './',
       });
       sentMap[sesKey] = true;
     }
   });
+
+  // 3. Per-Enquiry Follow-up Reminders (morning on day or 1 day before, 8:00 AM - 9:00 AM)
+  if (nowMinutes >= 8 * 60 && nowMinutes <= 9 * 60) {
+    enquiries.forEach(function (enq) {
+      if ((enq.Status !== 'New' && enq.Status !== 'Contacted') || !enq.FollowUp_Date) return;
+      var notifyMode = String(enq.Notify_Before || 'morning').trim().toLowerCase();
+      if (notifyMode === '0' || notifyMode === 'off' || notifyMode === 'none') return;
+
+      var enqKey = 'enq:' + enq.Enquiry_ID + ':' + notifyMode + ':' + todayStr;
+      if (sentMap[enqKey]) return;
+
+      var shouldSend =
+        (notifyMode === 'morning' && enq.FollowUp_Date === todayStr) ||
+        (notifyMode === '1day' && enq.FollowUp_Date === tomorrowStr);
+
+      if (shouldSend) {
+        dispatchPushNotification_(ss, {
+          title: (notifyMode === '1day' ? 'Follow-up tomorrow: ' : 'Follow-up today: ') + enq.Name,
+          body: enq.Brief_Concern || enq.Phone || 'Scheduled enquiry follow-up',
+          tag: enqKey,
+          url: './',
+        });
+        sentMap[enqKey] = true;
+      }
+    });
+  }
 
   props.setProperty(PROP_SENT_MAP, JSON.stringify(sentMap));
 }

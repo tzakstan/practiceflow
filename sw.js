@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'practiceflow-v9';
+const CACHE_VERSION = 'practiceflow-v10';
 const STATIC_CACHE = `${CACHE_VERSION}-static`;
 const RUNTIME_CACHE = `${CACHE_VERSION}-runtime`;
 
@@ -18,6 +18,7 @@ const APP_SHELL = [
   './js/components/privacyGate.js',
   './js/components/sheets.js',
   './js/views/todayView.js',
+  './js/views/calendarView.js',
   './js/views/enquiriesView.js',
   './js/views/clientsView.js',
   './js/views/paymentsView.js',

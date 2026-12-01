@@ -66,7 +66,21 @@ const sheetTitle = document.getElementById('sheet-title');
 const sheetBody = document.getElementById('sheet-body');
 const sheetCloseBtn = document.getElementById('sheet-close-btn');
 
+let activeSpeechRec = null;
+
+function stopActiveDictation() {
+  if (activeSpeechRec) {
+    try {
+      activeSpeechRec.stop();
+    } catch {
+      // ignore
+    }
+    activeSpeechRec = null;
+  }
+}
+
 export function closeSheet() {
+  stopActiveDictation();
   sheetRoot.hidden = true;
   sheetBody.replaceChildren();
 }
@@ -188,6 +202,165 @@ function createDurationField({ label = 'Duration (Minutes)', initialMins = 60 } 
     wrapper: el('div', { className: 'field' }, el('label', { className: 'field-label' }, label), input, presetRow),
     getValue() {
       return parseDurationMins(input.value, 60);
+    },
+  };
+}
+
+const SESSION_NOTIFY_OPTIONS = [
+  { value: '0', label: 'Off' },
+  { value: '15', label: '15 mins before' },
+  { value: '30', label: '30 mins before' },
+  { value: '60', label: '1 hr before' },
+  { value: '120', label: '2 hrs before' },
+  { value: '1440', label: '1 day before' },
+];
+
+const ENQUIRY_NOTIFY_OPTIONS = [
+  { value: '0', label: 'Off' },
+  { value: 'morning', label: 'Same morning' },
+  { value: '1day', label: '1 day before' },
+];
+
+function createNotifyBeforeField({ label = 'Phone Reminder Timing', options, initialValue }) {
+  let selected = String(initialValue ?? options[1]?.value ?? '0');
+
+  const buttons = options.map((opt) =>
+    el(
+      'button',
+      {
+        type: 'button',
+        className: `chip-btn ${selected === opt.value ? 'is-active' : ''}`,
+        style:
+          selected === opt.value
+            ? 'background: var(--accent); color: #fff; border-color: var(--accent);'
+            : '',
+        onClick: () => {
+          selected = opt.value;
+          buttons.forEach((b, idx) => {
+            const active = options[idx].value === selected;
+            b.classList.toggle('is-active', active);
+            b.style.background = active ? 'var(--accent)' : '';
+            b.style.color = active ? '#fff' : '';
+            b.style.borderColor = active ? 'var(--accent)' : '';
+          });
+        },
+      },
+      opt.label
+    )
+  );
+
+  return {
+    wrapper: el(
+      'div',
+      { className: 'field' },
+      el('label', { className: 'field-label' }, label),
+      el('div', { className: 'fee-presets' }, ...buttons)
+    ),
+    getValue() {
+      return selected;
+    },
+  };
+}
+
+const MIC_ICON = `
+  <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
+  <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+  <line x1="12" y1="19" x2="12" y2="23"/>
+  <line x1="8" y1="23" x2="16" y2="23"/>
+`;
+
+function createDictationField({ label, placeholder, value = '', isLarge = false, quickChips = null }) {
+  const textarea = el('textarea', {
+    className: isLarge ? 'textarea textarea--dictation' : 'textarea',
+    placeholder,
+  });
+  textarea.value = value || '';
+
+  const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+  let micBtn = null;
+
+  if (SpeechRec) {
+    let listening = false;
+    micBtn = el(
+      'button',
+      {
+        type: 'button',
+        className: 'dictate-btn',
+        onClick: () => {
+          if (listening) {
+            stopActiveDictation();
+            listening = false;
+            micBtn.classList.remove('is-listening');
+            micBtn.lastChild.textContent = 'Dictate';
+            return;
+          }
+          stopActiveDictation();
+          const rec = new SpeechRec();
+          rec.continuous = true;
+          rec.interimResults = false;
+          rec.lang = 'en-IN';
+          rec.onresult = (e) => {
+            const transcript = e.results[e.results.length - 1][0].transcript.trim();
+            if (!transcript) return;
+            const current = textarea.value.trim();
+            textarea.value = current ? `${current} ${transcript}` : transcript;
+          };
+          rec.onerror = () => {
+            listening = false;
+            micBtn.classList.remove('is-listening');
+            micBtn.lastChild.textContent = 'Dictate';
+          };
+          rec.onend = () => {
+            listening = false;
+            micBtn.classList.remove('is-listening');
+            micBtn.lastChild.textContent = 'Dictate';
+            if (activeSpeechRec === rec) activeSpeechRec = null;
+          };
+          activeSpeechRec = rec;
+          listening = true;
+          micBtn.classList.add('is-listening');
+          micBtn.lastChild.textContent = 'Stop Mic';
+          rec.start();
+        },
+      },
+      svgIcon(MIC_ICON, 14),
+      'Dictate'
+    );
+  }
+
+  const chipsRow = quickChips?.length
+    ? el(
+        'div',
+        { className: 'fee-presets' },
+        ...quickChips.map((phrase) =>
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'chip-btn',
+              onClick: () => {
+                const cur = textarea.value.trim();
+                if (cur.toLowerCase().includes(phrase.toLowerCase())) return;
+                textarea.value = cur ? `${cur} · ${phrase}` : phrase;
+              },
+            },
+            `+ ${phrase}`
+          )
+        )
+      )
+    : null;
+
+  return {
+    wrapper: el(
+      'div',
+      { className: 'field' },
+      el('div', { className: 'field-label-row' }, el('label', { className: 'field-label' }, label), micBtn),
+      textarea,
+      chipsRow
+    ),
+    textarea,
+    getValue() {
+      return textarea.value;
     },
   };
 }
@@ -370,7 +543,7 @@ export function openNewClientSheet() {
 // 2. New Enquiry Form (3 taps from anywhere)
 // ==========================================================================
 
-export function openNewEnquirySheet() {
+export function openNewEnquirySheet({ preselectedDate } = {}) {
   const nameInput = el('input', {
     type: 'text',
     className: 'input',
@@ -384,14 +557,19 @@ export function openNewEnquirySheet() {
     placeholder: '10-digit mobile (e.g. 9820411290)',
     required: true,
   });
-  const concernInput = el('textarea', {
-    className: 'textarea',
+  const concernField = createDictationField({
+    label: 'Brief Concern',
     placeholder: 'Brief concern or preferred timings...',
   });
   const followUpInput = el('input', {
     type: 'date',
     className: 'input',
-    value: addDaysISO(1),
+    value: preselectedDate || addDaysISO(1),
+  });
+  const notifyField = createNotifyBeforeField({
+    label: 'Follow-up Phone Alert',
+    options: ENQUIRY_NOTIFY_OPTIONS,
+    initialValue: 'morning',
   });
   const errorNode = el('p', { className: 'field-error', hidden: true });
   const submitBtn = el('button', { type: 'submit', className: 'btn btn--primary btn--full' }, 'Save Enquiry');
@@ -412,8 +590,9 @@ export function openNewEnquirySheet() {
         await addEnquiry({
           name: nameInput.value,
           phone: phoneInput.value,
-          briefConcern: concernInput.value,
+          briefConcern: concernField.getValue(),
           followUpDate: followUpInput.value,
+          notifyBefore: notifyField.getValue(),
         });
         closeSheet();
         showToast('Enquiry saved');
@@ -421,7 +600,7 @@ export function openNewEnquirySheet() {
     },
     el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Name'), nameInput),
     el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Phone (WhatsApp)'), phoneInput),
-    el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Brief Concern'), concernInput),
+    concernField.wrapper,
     el(
       'div',
       { className: 'field' },
@@ -429,6 +608,7 @@ export function openNewEnquirySheet() {
       followUpInput,
       el('span', { className: 'field-helper' }, 'Defaults to tomorrow so nothing slips through.')
     ),
+    notifyField.wrapper,
     errorNode,
     submitBtn
   );
@@ -440,7 +620,7 @@ export function openNewEnquirySheet() {
 // 3. Book Session Form (Auto-fills Standard_Fee, keeps INR fee editable)
 // ==========================================================================
 
-export function openBookSessionSheet({ preselectedClientId } = {}) {
+export function openBookSessionSheet({ preselectedClientId, preselectedDate } = {}) {
   const activeClients = state.clients.filter((c) => c.Status !== 'Completed');
   const clientList = activeClients.length ? activeClients : state.clients;
 
@@ -475,7 +655,7 @@ export function openBookSessionSheet({ preselectedClientId } = {}) {
     )
   );
 
-  const dateInput = el('input', { type: 'date', className: 'input', value: todayISO() });
+  const dateInput = el('input', { type: 'date', className: 'input', value: preselectedDate || todayISO() });
   const timeInput = el('input', { type: 'time', className: 'input', value: '16:30' });
 
   let selectedMode = 'Online';
@@ -501,6 +681,12 @@ export function openBookSessionSheet({ preselectedClientId } = {}) {
     initialMins: loadSettings().DEFAULT_DURATION_MINS || 60,
   });
 
+  const notifyField = createNotifyBeforeField({
+    label: 'Phone Notification Reminder',
+    options: SESSION_NOTIFY_OPTIONS,
+    initialValue: '30',
+  });
+
   clientSelect.addEventListener('change', () => {
     const found = clientList.find((c) => c.Client_ID === clientSelect.value);
     if (found) feeField.setValue(found.Standard_Fee ?? 0);
@@ -524,6 +710,7 @@ export function openBookSessionSheet({ preselectedClientId } = {}) {
           mode: selectedMode,
           feeAmount: feeField.getValue(),
           duration: durationField.getValue(),
+          notifyBefore: notifyField.getValue(),
         });
         closeSheet();
         showToast('Session booked');
@@ -544,6 +731,7 @@ export function openBookSessionSheet({ preselectedClientId } = {}) {
     ),
     durationField.wrapper,
     feeField.wrapper,
+    notifyField.wrapper,
     submitBtn
   );
 
@@ -602,19 +790,50 @@ export function openMarkDoneSheet(session) {
     return btn;
   });
 
-  const notesInput = el('textarea', {
-    className: 'textarea textarea--dictation',
-    placeholder: 'Tap your phone mic to dictate key themes, reflections, or observations...',
-    value: session.Session_Notes || '',
-  });
-  notesInput.value = session.Session_Notes || '';
+  const existingRawNotes = session.Session_Notes || '';
+  const tagMatch = existingRawNotes.match(/^\[Check-in:\s*([^\]]+)\]\s*\n?/i);
+  let checkInTag = tagMatch ? tagMatch[1].trim() : '';
+  const cleanInitialNotes = tagMatch ? existingRawNotes.slice(tagMatch[0].length) : existingRawNotes;
 
-  const nextStepsInput = el('textarea', {
-    className: 'textarea',
-    placeholder: 'Optional homework, grounding exercise, or next session plan...',
-    value: session.Next_Steps || '',
+  const checkInOptions = ['Settled', 'Processing', 'Follow-up needed'];
+  const checkInBtns = checkInOptions.map((tag) =>
+    el(
+      'button',
+      {
+        type: 'button',
+        className: `chip-btn ${checkInTag === tag ? 'is-active' : ''}`,
+        style:
+          checkInTag === tag
+            ? 'background: var(--accent); color: #fff; border-color: var(--accent);'
+            : '',
+        onClick: () => {
+          checkInTag = checkInTag === tag ? '' : tag;
+          checkInBtns.forEach((b, idx) => {
+            const active = checkInOptions[idx] === checkInTag;
+            b.classList.toggle('is-active', active);
+            b.style.background = active ? 'var(--accent)' : '';
+            b.style.color = active ? '#fff' : '';
+            b.style.borderColor = active ? 'var(--accent)' : '';
+          });
+        },
+      },
+      tag
+    )
+  );
+
+  const notesField = createDictationField({
+    label: 'Quick Session Note (Optional)',
+    placeholder: 'Tap Dictate or type key themes, reflections, or observations...',
+    value: cleanInitialNotes,
+    isLarge: true,
   });
-  nextStepsInput.value = session.Next_Steps || '';
+
+  const nextStepsField = createDictationField({
+    label: 'Next Steps (Optional)',
+    placeholder: 'Tap a quick phrase or dictate homework / plan...',
+    value: session.Next_Steps || '',
+    quickChips: ['Grounding exercise', 'Thought journal', 'Breathing practice', 'Weekly check-in'],
+  });
 
   const saveBtn = el('button', { type: 'submit', className: 'btn btn--primary btn--full' }, 'Complete Session');
 
@@ -627,12 +846,18 @@ export function openMarkDoneSheet(session) {
         if (!feeField.validateRequired()) return;
         saveBtn.disabled = true;
         saveBtn.textContent = 'Saving...';
+        const bodyNote = notesField.getValue().trim();
+        const combinedNotes = checkInTag
+          ? bodyNote
+            ? `[Check-in: ${checkInTag}]\n${bodyNote}`
+            : `[Check-in: ${checkInTag}]`
+          : bodyNote;
         await markSessionDone(session.Session_ID, {
           paymentChoice,
           amount: feeField.getValue(),
           duration: durationField.getValue(),
-          sessionNotes: notesInput.value,
-          nextSteps: nextStepsInput.value,
+          sessionNotes: combinedNotes,
+          nextSteps: nextStepsField.getValue(),
         });
         closeSheet();
         showToast(
@@ -659,15 +884,11 @@ export function openMarkDoneSheet(session) {
     el(
       'div',
       { className: 'field' },
-      el('label', { className: 'field-label' }, 'Quick Session Note (Optional)'),
-      notesInput
+      el('label', { className: 'field-label' }, 'Session Check-in Tag (Optional)'),
+      el('div', { className: 'fee-presets' }, ...checkInBtns)
     ),
-    el(
-      'div',
-      { className: 'field' },
-      el('label', { className: 'field-label' }, 'Next Steps (Optional)'),
-      nextStepsInput
-    ),
+    notesField.wrapper,
+    nextStepsField.wrapper,
     saveBtn
   );
 
@@ -797,6 +1018,12 @@ export function openUpdateEnquirySheet(enquiry) {
     )
   );
 
+  const notifyField = createNotifyBeforeField({
+    label: 'Follow-up Phone Alert',
+    options: ENQUIRY_NOTIFY_OPTIONS,
+    initialValue: enquiry.Notify_Before || 'morning',
+  });
+
   const notesInput = el('textarea', {
     className: 'textarea',
     placeholder: 'Call outcome or notes...',
@@ -825,6 +1052,7 @@ export function openUpdateEnquirySheet(enquiry) {
         await updateEnquiry(enquiry.Enquiry_ID, {
           Status: status,
           FollowUp_Date: followUpInput.value,
+          Notify_Before: notifyField.getValue(),
           Notes: notesInput.value.trim(),
         });
         closeSheet();
@@ -845,6 +1073,7 @@ export function openUpdateEnquirySheet(enquiry) {
       followUpInput,
       quickDates
     ),
+    notifyField.wrapper,
     el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Notes'), notesInput),
     saveBtn,
     delBtn
@@ -934,11 +1163,12 @@ export function openEditClientSheet(client) {
     initialFee: client.Standard_Fee ?? 0,
   });
 
-  const intakeInput = el('textarea', {
-    className: 'textarea textarea--dictation',
+  const intakeField = createDictationField({
+    label: 'Intake Summary',
     placeholder: 'Intake background, therapeutic goals, key context...',
+    value: client.Intake_Summary || '',
+    isLarge: true,
   });
-  intakeInput.value = client.Intake_Summary || '';
 
   const saveBtn = el('button', { type: 'submit', className: 'btn btn--primary btn--full' }, 'Save Profile');
   const delBtn = createConfirmDeleteButton({
@@ -963,7 +1193,7 @@ export function openEditClientSheet(client) {
           Status: status,
           Age_Gender: ageGenderInput.value.trim(),
           Standard_Fee: feeField.getValue(),
-          Intake_Summary: intakeInput.value.trim(),
+          Intake_Summary: intakeField.getValue().trim(),
         });
         closeSheet();
         showToast('Client profile updated');
@@ -977,7 +1207,7 @@ export function openEditClientSheet(client) {
     ),
     feeField.wrapper,
     el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Age / Gender'), ageGenderInput),
-    el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Intake Summary'), intakeInput),
+    intakeField.wrapper,
     saveBtn,
     delBtn
   );
@@ -991,17 +1221,28 @@ export function openEditSessionNotesSheet(session) {
     initialMins: session.Duration || 60,
   });
 
-  const notesInput = el('textarea', {
-    className: 'textarea textarea--dictation',
-    placeholder: 'Tap your keyboard mic to dictate session notes...',
-  });
-  notesInput.value = session.Session_Notes || '';
+  const notifyField =
+    session.Status === 'Scheduled'
+      ? createNotifyBeforeField({
+          label: 'Phone Notification Reminder',
+          options: SESSION_NOTIFY_OPTIONS,
+          initialValue: session.Notify_Before || '30',
+        })
+      : null;
 
-  const nextInput = el('textarea', {
-    className: 'textarea',
-    placeholder: 'Next steps or client reflections...',
+  const notesField = createDictationField({
+    label: 'Session Notes',
+    placeholder: 'Tap Dictate or type session notes...',
+    value: session.Session_Notes || '',
+    isLarge: true,
   });
-  nextInput.value = session.Next_Steps || '';
+
+  const nextField = createDictationField({
+    label: 'Next Steps',
+    placeholder: 'Next steps or client reflections...',
+    value: session.Next_Steps || '',
+    quickChips: ['Grounding exercise', 'Thought journal', 'Breathing practice', 'Weekly check-in'],
+  });
 
   const saveBtn = el('button', { type: 'submit', className: 'btn btn--primary btn--full' }, 'Save Notes');
   const delBtn = createConfirmDeleteButton({
@@ -1023,8 +1264,9 @@ export function openEditSessionNotesSheet(session) {
         saveBtn.disabled = true;
         await updateSessionNotes(session.Session_ID, {
           duration: durationField.getValue(),
-          sessionNotes: notesInput.value,
-          nextSteps: nextInput.value,
+          notifyBefore: notifyField ? notifyField.getValue() : session.Notify_Before,
+          sessionNotes: notesField.getValue(),
+          nextSteps: nextField.getValue(),
         });
         closeSheet();
         showToast('Session updated');
@@ -1037,8 +1279,9 @@ export function openEditSessionNotesSheet(session) {
       el('div', { className: 'card-meta' }, `${formatDateTime(session.Date, session.Time)} · ${session.Mode}`)
     ),
     durationField.wrapper,
-    el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Session Notes'), notesInput),
-    el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Next Steps'), nextInput),
+    notifyField ? notifyField.wrapper : null,
+    notesField.wrapper,
+    nextField.wrapper,
     saveBtn,
     delBtn
   );
@@ -1192,6 +1435,34 @@ export function openSettingsSheet() {
     'Refresh All Data Now'
   );
 
+  const exportBackupBtn = el(
+    'button',
+    {
+      type: 'button',
+      className: 'btn btn--outline btn--full',
+      onClick: () => {
+        const snapshot = {
+          exportedAt: new Date().toISOString(),
+          enquiries: state.enquiries,
+          clients: state.clients,
+          sessions: state.sessions,
+          payments: state.payments,
+        };
+        const blob = new Blob([JSON.stringify(snapshot, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `practiceflow-backup-${todayISO()}.json`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        showToast('Backup file downloaded');
+      },
+    },
+    'Download Practice Backup (JSON)'
+  );
+
   const resetBtn = el(
     'button',
     {
@@ -1313,12 +1584,13 @@ export function openSettingsSheet() {
     saveBtn,
     el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Phone Notifications'), createNotificationCard({ mode: 'settings' })),
     refreshAllBtn,
+    exportBackupBtn,
     forceUpdateBtn,
     useMock ? resetBtn : null,
     el(
       'p',
       { className: 'field-helper', style: 'text-align: center; margin: 4px 0 0;' },
-      'PracticeFlow · Build v9'
+      'PracticeFlow · Build v10'
     )
   );
 

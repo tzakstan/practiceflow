@@ -11,6 +11,7 @@ import {
   subscribe,
 } from './store.js';
 import { el, formatReadableDate, todayISO } from './utils.js';
+import { renderCalendarView } from './views/calendarView.js';
 import { renderClientsView } from './views/clientsView.js';
 import { renderEnquiriesView } from './views/enquiriesView.js';
 import { renderPaymentsView } from './views/paymentsView.js';
@@ -34,6 +35,7 @@ const paymentsBadge = document.getElementById('nav-badge-payments');
 
 const TAB_META = {
   today: { title: 'Today', subtitle: () => formatReadableDate(todayISO()) },
+  calendar: { title: 'Calendar', subtitle: () => 'Sessions & enquiry schedule' },
   enquiries: { title: 'Enquiries', subtitle: () => 'Warm leads & follow-ups' },
   clients: { title: 'Clients', subtitle: () => `${state.clients.length} client profiles` },
   payments: { title: 'Payments', subtitle: () => 'INR session fees & receipts' },
@@ -137,6 +139,7 @@ function render() {
   // Active view
   let viewNode;
   if (state.activeTab === 'today') viewNode = renderTodayView();
+  else if (state.activeTab === 'calendar') viewNode = renderCalendarView();
   else if (state.activeTab === 'enquiries') viewNode = renderEnquiriesView();
   else if (state.activeTab === 'clients') viewNode = renderClientsView();
   else viewNode = renderPaymentsView();

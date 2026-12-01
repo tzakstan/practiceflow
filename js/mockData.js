@@ -24,6 +24,7 @@ export function createInitialMockData() {
         Status: 'New',
         FollowUp_Date: today,
         Notes: 'Messaged on WhatsApp around 11 AM. Mentioned weekday evenings work best.',
+        Notify_Before: 'morning',
       },
       {
         Enquiry_ID: 'ENQ-102',
@@ -34,6 +35,7 @@ export function createInitialMockData() {
         Status: 'Contacted',
         FollowUp_Date: yesterday,
         Notes: 'Shared clinic timings & fee range. Asked for 2 days to check schedule.',
+        Notify_Before: 'morning',
       },
       {
         Enquiry_ID: 'ENQ-103',
@@ -44,6 +46,7 @@ export function createInitialMockData() {
         Status: 'New',
         FollowUp_Date: tomorrow,
         Notes: 'Referred by former client. Prefers morning slot.',
+        Notify_Before: '1day',
       },
       {
         Enquiry_ID: 'ENQ-104',
@@ -54,6 +57,7 @@ export function createInitialMockData() {
         Status: 'Converted',
         FollowUp_Date: sevenDaysAgo,
         Notes: 'Converted after 15-min intro call; sliding-scale INR fee agreed.',
+        Notify_Before: '0',
       },
     ],
 
@@ -112,6 +116,7 @@ export function createInitialMockData() {
         Session_Notes: '',
         Next_Steps: '',
         Duration: 60,
+        Notify_Before: '30',
       },
       {
         Session_ID: 'SES-302',
@@ -124,6 +129,7 @@ export function createInitialMockData() {
         Session_Notes: '',
         Next_Steps: '',
         Duration: 60,
+        Notify_Before: '60',
       },
       {
         Session_ID: 'SES-303',
@@ -136,6 +142,7 @@ export function createInitialMockData() {
         Session_Notes: '',
         Next_Steps: '',
         Duration: 45,
+        Notify_Before: '15',
       },
       {
         Session_ID: 'SES-304',
@@ -145,9 +152,10 @@ export function createInitialMockData() {
         Time: '11:00',
         Mode: 'Online',
         Status: 'Done',
-        Session_Notes: 'Explored perfectionism triggers ahead of quarterly review. Practiced 4-7-8 breathing and noticed shoulder tension drop.',
+        Session_Notes: '[Check-in: Settled]\nExplored perfectionism triggers ahead of quarterly review. Practiced 4-7-8 breathing and noticed shoulder tension drop.',
         Next_Steps: 'Track 3 small wins daily in notebook before next Thursday.',
         Duration: 60,
+        Notify_Before: '30',
       },
       {
         Session_ID: 'SES-305',
@@ -157,9 +165,10 @@ export function createInitialMockData() {
         Time: '17:00',
         Mode: 'In-Person',
         Status: 'Done',
-        Session_Notes: 'Discussed recurring Sunday evening argument pattern. Mapped emotional triggers vs actual intent.',
+        Session_Notes: '[Check-in: Processing]\nDiscussed recurring Sunday evening argument pattern. Mapped emotional triggers vs actual intent.',
         Next_Steps: 'Try 10-minute pause agreement during heated conversations.',
         Duration: 75,
+        Notify_Before: '30',
       },
       {
         Session_ID: 'SES-306',
@@ -172,6 +181,7 @@ export function createInitialMockData() {
         Session_Notes: 'Reviewed respite care options; felt relief sharing guilt without judgement.',
         Next_Steps: 'Pause weekly cadence for 2 weeks while travelling.',
         Duration: 60,
+        Notify_Before: '30',
       },
     ],
 

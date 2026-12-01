@@ -185,7 +185,10 @@ function buildClientCards(rawQuery) {
           el('span', { className: 'badge badge--neutral tabular' }, `${stats.totalSessions} sessions`),
           stats.balanceDue > 0
             ? el('span', { className: 'badge badge--alert tabular' }, `Due: ${formatINR(stats.balanceDue)}`)
-            : el('span', { className: 'badge badge--success' }, 'All settled')
+            : el('span', { className: 'badge badge--success' }, 'All settled'),
+          stats.needsCheckIn
+            ? el('span', { className: 'badge badge--warn tabular' }, `${stats.daysSinceLastSession}d · Check-in?`)
+            : null
         )
       )
     );
@@ -273,7 +276,10 @@ function renderClientProfile(client) {
           'span',
           { className: `badge ${stats.balanceDue > 0 ? 'badge--alert' : 'badge--success'} tabular` },
           stats.balanceDue > 0 ? `Balance Due: ${formatINR(stats.balanceDue)}` : 'Balance Due: ₹0'
-        )
+        ),
+        stats.needsCheckIn
+          ? el('span', { className: 'badge badge--warn tabular' }, `${stats.daysSinceLastSession}d since last session`)
+          : null
       ),
       el(
         'div',
@@ -296,6 +302,22 @@ function renderClientProfile(client) {
           },
           'Edit Intake & Fee'
         ),
+        stats.needsCheckIn && waUrl
+          ? el(
+              'a',
+              {
+                href: buildWhatsAppUrl(
+                  client.Phone,
+                  `Hi ${client.Name}, checking in warmly — it has been a few weeks since our last session. Let me know if you would like to schedule a check-in.`
+                ),
+                target: '_blank',
+                rel: 'noopener noreferrer',
+                className: 'btn btn--wa btn--full',
+              },
+              svgIcon(WA_ICON, 17),
+              'Send Gentle Check-in (21d+ inactive)'
+            )
+          : null,
         (() => {
           const pendingItems = getClientPendingBillItems(client.Client_ID);
           if (!pendingItems.length) return null;
@@ -400,11 +422,16 @@ function renderClientProfile(client) {
         : `Pending (${formatINR(pay.Amount)})`
       : 'No fee linked';
 
+    const rawNote = ses.Session_Notes || '';
+    const tagMatch = rawNote.match(/^\[Check-in:\s*([^\]]+)\]\s*\n?/i);
+    const checkInTag = tagMatch ? tagMatch[1].trim() : '';
+    const cleanNoteBody = tagMatch ? rawNote.slice(tagMatch[0].length).trim() : rawNote;
+
     const notesContainer = el(
       'div',
       { hidden: !expandedSessionIds.has(ses.Session_ID) },
-      ses.Session_Notes
-        ? el('p', { className: 'card-body-text' }, ses.Session_Notes)
+      cleanNoteBody
+        ? el('p', { className: 'card-body-text' }, cleanNoteBody)
         : el('p', { className: 'card-body-text', style: 'color: var(--text-muted);' }, 'No session notes recorded yet.'),
       ses.Next_Steps
         ? el(
@@ -467,7 +494,22 @@ function renderClientProfile(client) {
             'span',
             { className: `badge ${isPaid ? 'badge--success' : 'badge--warn'} tabular` },
             payLabel
-          )
+          ),
+          checkInTag
+            ? el(
+                'span',
+                {
+                  className: `badge ${
+                    checkInTag === 'Settled'
+                      ? 'badge--success'
+                      : checkInTag === 'Follow-up needed'
+                      ? 'badge--alert'
+                      : 'badge--sage'
+                  }`,
+                },
+                checkInTag
+              )
+            : null
         ),
         toggleBtn,
         notesContainer,
