@@ -108,7 +108,7 @@ var SCHEMA = {
  * Optional Push Notifications Config (for closed-app phone reminders via Cloudflare Worker)
  * Paste your deployed Cloudflare Worker URL below, save, then run `setupPushNotifications` once.
  */
-var PUSH_WORKER_URL = '';
+var PUSH_WORKER_URL = 'https://practiceflow-push.tzakstan.workers.dev';
 var PUSH_RELAY_SECRET = '';
 var PUSH_SUBJECT_EMAIL = 'mailto:practiceflow@example.com';
 
