@@ -11,6 +11,7 @@ export function createInitialMockData() {
   const fourDaysAgo = addDaysISO(-4);
   const sevenDaysAgo = addDaysISO(-7);
   const fourteenDaysAgo = addDaysISO(-14);
+  const twentyFiveDaysAgo = addDaysISO(-25);
   const tomorrow = addDaysISO(1);
 
   return {
@@ -102,6 +103,16 @@ export function createInitialMockData() {
         Status: 'Paused',
         Created_Date: fourteenDaysAgo,
       },
+      {
+        Client_ID: 'CL-205',
+        Name: 'Kavita Desai',
+        Phone: '9821504471',
+        Age_Gender: '33 / Female',
+        Intake_Summary: 'Work-life anxiety & sleep recovery; responded well to mindfulness check-ins.',
+        Standard_Fee: 1500,
+        Status: 'Active',
+        Created_Date: twentyFiveDaysAgo,
+      },
     ],
 
     sessions: [
@@ -180,6 +191,19 @@ export function createInitialMockData() {
         Status: 'Done',
         Session_Notes: 'Reviewed respite care options; felt relief sharing guilt without judgement.',
         Next_Steps: 'Pause weekly cadence for 2 weeks while travelling.',
+        Duration: 60,
+        Notify_Before: '30',
+      },
+      {
+        Session_ID: 'SES-307',
+        Client_ID: 'CL-205',
+        Client_Name: 'Kavita Desai',
+        Date: twentyFiveDaysAgo,
+        Time: '12:00',
+        Mode: 'Online',
+        Status: 'Done',
+        Session_Notes: '[Check-in: Settled]\nPracticed evening wind-down routine.',
+        Next_Steps: 'Follow up in 3 weeks for maintenance session.',
         Duration: 60,
         Notify_Before: '30',
       },

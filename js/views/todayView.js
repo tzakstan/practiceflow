@@ -1,5 +1,6 @@
 import { loadSettings } from '../config.js';
-import { createNotificationCard } from '../notifications.js';
+import { createNotificationCard, sendWeeklyOverviewPush } from '../notifications.js';
+import { exportWeeklyExcel, exportWeeklyWord, printWeeklyPdf } from '../reports.js';
 import {
   openBookSessionSheet,
   openConvertEnquirySheet,
@@ -9,12 +10,15 @@ import {
   openNewEnquirySheet,
   openRescheduleSessionSheet,
   openUpdateEnquirySheet,
+  showToast,
 } from '../components/sheets.js';
 import {
   getClientPendingBillItems,
   getFollowUpsDue,
   getPendingPayments,
   getTodaysSessions,
+  getWeeklyOverview,
+  saveWeeklyReportToSheets,
   setState,
   state,
 } from '../store.js';
@@ -56,6 +60,11 @@ const RUPEE_ICON = `
 
 const CHECK_ICON = `<polyline points="20 6 9 17 4 12"/>`;
 const CHEVRON_ICON = `<polyline points="6 9 12 15 18 9"/>`;
+const WEEKLY_ICON = `
+  <line x1="18" y1="20" x2="18" y2="10"/>
+  <line x1="12" y1="20" x2="12" y2="4"/>
+  <line x1="6" y1="20" x2="6" y2="14"/>
+`;
 
 function toggleTodayCategory(key) {
   const next = state.expandedTodayCategory === key ? null : key;
@@ -579,6 +588,291 @@ export function renderTodayView() {
         isExpanded: paymentsExpanded,
       }),
       el('div', { id: 'panel-payments', className: 'section-panel', hidden: !paymentsExpanded }, paymentsStack)
+    )
+  );
+
+  // ========================================================================
+  // Category 4: Weekly Overview (Minimised by default)
+  // ========================================================================
+  const weeklyOffset = state.weeklyOffset || 0;
+  const weeklyOverview = getWeeklyOverview(weeklyOffset);
+  const weeklyExpanded = state.expandedTodayCategory === 'weekly';
+  const offsetTitle =
+    weeklyOffset === 0
+      ? 'This Week'
+      : weeklyOffset === -1
+        ? 'Last Week'
+        : `${Math.abs(weeklyOffset)} Weeks Ago`;
+
+  const contactedNode = weeklyOverview.clientsContactedList.length
+    ? el(
+        'div',
+        { className: 'weekly-list' },
+        ...weeklyOverview.clientsContactedList.map((item) => {
+          const waMsg = `Hi ${item.name.split(' ')[0]}, following up from our recent contact.`;
+          return el(
+            'div',
+            { className: 'weekly-row' },
+            el(
+              'div',
+              { className: 'weekly-row-info' },
+              el('div', { className: 'weekly-row-name' }, item.name),
+              el('div', { className: 'weekly-row-meta' }, `${item.kind} · ${formatShortDate(item.date)}`)
+            ),
+            item.phone
+              ? el(
+                  'a',
+                  {
+                    className: 'btn btn--wa btn--sm',
+                    href: buildWhatsAppUrl(item.phone, waMsg),
+                    target: '_blank',
+                    rel: 'noopener',
+                  },
+                  'WhatsApp'
+                )
+              : null
+          );
+        })
+      )
+    : el('p', { className: 'field-helper' }, 'No client touchpoints recorded in this week.');
+
+  const dormantNode = weeklyOverview.dormantClients.length
+    ? el(
+        'div',
+        { className: 'weekly-list' },
+        ...weeklyOverview.dormantClients.map(({ client, gapDays, lastDate, balanceDue }) => {
+          const firstName = (client.Name || 'there').split(' ')[0];
+          const followUpText = `Hi ${firstName}, checking in to see how you have been doing. Would you like to book a session this week?`;
+          return el(
+            'div',
+            { className: 'weekly-row' },
+            el(
+              'div',
+              { className: 'weekly-row-info' },
+              el('div', { className: 'weekly-row-name' }, client.Name),
+              el(
+                'div',
+                { className: 'weekly-row-meta' },
+                `Last: ${lastDate ? formatShortDate(lastDate) : '—'} · ${gapDays}d dormant${balanceDue > 0 ? ` · Due ${formatINR(balanceDue)}` : ''}`
+              )
+            ),
+            el(
+              'div',
+              { className: 'weekly-row-actions' },
+              client.Phone
+                ? el(
+                    'a',
+                    {
+                      className: 'btn btn--wa btn--sm',
+                      href: buildWhatsAppUrl(client.Phone, followUpText),
+                      target: '_blank',
+                      rel: 'noopener',
+                    },
+                    'Follow Up'
+                  )
+                : null,
+              el(
+                'button',
+                {
+                  type: 'button',
+                  className: 'btn btn--soft btn--sm',
+                  onClick: () => openBookSessionSheet({ preselectedClientId: client.Client_ID }),
+                },
+                'Book'
+              )
+            )
+          );
+        })
+      )
+    : el('p', { className: 'field-helper' }, 'All active clients have recent or upcoming sessions.');
+
+  const pushBtn = el(
+    'button',
+    {
+      type: 'button',
+      className: 'btn btn--primary btn--full',
+      onClick: async () => {
+        pushBtn.disabled = true;
+        try {
+          const res = await sendWeeklyOverviewPush(weeklyOverview);
+          if (res.mode === 'cloud') {
+            showToast(`Weekly overview pushed (${res.sent || 1} device)`);
+          } else {
+            showToast('Weekly overview notification shown');
+          }
+        } catch (err) {
+          showToast(err.message || 'Could not send notification', { isError: true });
+        } finally {
+          pushBtn.disabled = false;
+        }
+      },
+    },
+    'Send Weekly Overview Notification'
+  );
+
+  const sheetsBtn = el(
+    'button',
+    {
+      type: 'button',
+      className: 'btn btn--outline btn--sm',
+      onClick: async () => {
+        sheetsBtn.disabled = true;
+        try {
+          const res = await saveWeeklyReportToSheets(weeklyOverview);
+          if (res.ok) {
+            showToast('Saved to Google Sheets (Weekly_Reports)');
+          } else {
+            showToast(res.error || 'Could not save to Google Sheets', { isError: true });
+          }
+        } finally {
+          sheetsBtn.disabled = false;
+        }
+      },
+    },
+    'Google Sheets'
+  );
+
+  const weeklyCard = el(
+    'div',
+    { className: 'weekly-card' },
+    el(
+      'div',
+      { className: 'weekly-nav' },
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'weekly-nav-btn',
+          'aria-label': 'Previous week',
+          onClick: () => setState({ weeklyOffset: weeklyOffset - 1 }),
+        },
+        '<'
+      ),
+      el(
+        'div',
+        { className: 'weekly-nav-center' },
+        el('div', { className: 'weekly-nav-label' }, offsetTitle),
+        el('div', { className: 'weekly-nav-sub' }, weeklyOverview.weekLabel)
+      ),
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'weekly-nav-btn',
+          'aria-label': 'Next week',
+          disabled: weeklyOffset >= 0,
+          onClick: () => setState({ weeklyOffset: Math.min(0, weeklyOffset + 1) }),
+        },
+        '>'
+      )
+    ),
+    el(
+      'div',
+      { className: 'weekly-kpi-grid' },
+      el(
+        'div',
+        { className: 'weekly-kpi-tile' },
+        el('div', { className: 'weekly-kpi-val tabular' }, String(weeklyOverview.sessionsConducted.length)),
+        el('div', { className: 'weekly-kpi-label' }, 'Sessions Conducted'),
+        el('div', { className: 'weekly-kpi-meta' }, `${weeklyOverview.totalMinutes} mins · ${weeklyOverview.sessionsScheduled.length} scheduled`)
+      ),
+      el(
+        'div',
+        { className: 'weekly-kpi-tile' },
+        el('div', { className: 'weekly-kpi-val tabular' }, String(weeklyOverview.leadsReceived.length)),
+        el('div', { className: 'weekly-kpi-label' }, 'Leads Received'),
+        el('div', { className: 'weekly-kpi-meta' }, `${weeklyOverview.contactedEnquiries.length} marked contacted`)
+      ),
+      el(
+        'div',
+        { className: 'weekly-kpi-tile' },
+        el('div', { className: 'weekly-kpi-val tabular' }, String(weeklyOverview.convertedEnquiries.length)),
+        el('div', { className: 'weekly-kpi-label' }, 'Clients Converted'),
+        el('div', { className: 'weekly-kpi-meta' }, `${weeklyOverview.newClientsInWeek.length} total added in week`)
+      ),
+      el(
+        'div',
+        { className: 'weekly-kpi-tile' },
+        el('div', { className: 'weekly-kpi-val tabular' }, String(weeklyOverview.clientsContactedList.length)),
+        el('div', { className: 'weekly-kpi-label' }, 'Clients Contacted'),
+        el('div', { className: 'weekly-kpi-meta' }, 'Sessions & enquiry outreach')
+      ),
+      el(
+        'div',
+        { className: `weekly-kpi-tile ${weeklyOverview.dormantClients.length ? 'weekly-kpi-tile--warn' : ''}` },
+        el('div', { className: 'weekly-kpi-val tabular' }, String(weeklyOverview.dormantClients.length)),
+        el('div', { className: 'weekly-kpi-label' }, 'Dormant Clients (21d+)'),
+        el('div', { className: 'weekly-kpi-meta' }, 'Active clients needing follow-up')
+      ),
+      el(
+        'div',
+        { className: 'weekly-kpi-tile' },
+        el('div', { className: 'weekly-kpi-val tabular' }, formatINR(weeklyOverview.collectedINR)),
+        el('div', { className: 'weekly-kpi-label' }, 'Fees Collected'),
+        el('div', { className: 'weekly-kpi-meta' }, `Billed ${formatINR(weeklyOverview.billedINR)}`)
+      )
+    ),
+    el('h3', { className: 'weekly-subhead' }, `Clients Contacted (${weeklyOverview.clientsContactedList.length})`),
+    contactedNode,
+    el('h3', { className: 'weekly-subhead' }, `Dormant Clients (${weeklyOverview.dormantClients.length})`),
+    dormantNode,
+    el('h3', { className: 'weekly-subhead' }, 'Share & Export Report'),
+    pushBtn,
+    el(
+      'div',
+      { className: 'weekly-export-grid' },
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'btn btn--outline btn--sm',
+          onClick: () => {
+            exportWeeklyWord(weeklyOverview);
+            showToast('Downloaded Word (.doc) report');
+          },
+        },
+        'Word (.doc)'
+      ),
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'btn btn--outline btn--sm',
+          onClick: () => {
+            exportWeeklyExcel(weeklyOverview);
+            showToast('Downloaded Excel (.xls) report');
+          },
+        },
+        'Excel (.xls)'
+      ),
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'btn btn--outline btn--sm',
+          onClick: () => printWeeklyPdf(weeklyOverview),
+        },
+        'PDF (Print / Save)'
+      ),
+      sheetsBtn
+    )
+  );
+
+  root.appendChild(
+    el(
+      'section',
+      { id: 'section-weekly', className: `section-block ${weeklyExpanded ? 'is-expanded' : ''}` },
+      buildCategoryHeader({
+        key: 'weekly',
+        panelId: 'panel-weekly',
+        variant: 'weekly',
+        iconPath: WEEKLY_ICON,
+        title: 'Weekly Overview',
+        subtitle: `${weeklyOverview.weekLabel} · ${weeklyOverview.sessionsConducted.length} conducted · ${weeklyOverview.dormantClients.length} dormant · tap to ${weeklyExpanded ? 'minimise' : 'view'}`,
+        countLabel: `${weeklyOverview.sessionsConducted.length} done · ${weeklyOverview.dormantClients.length} dormant`,
+        isExpanded: weeklyExpanded,
+      }),
+      el('div', { id: 'panel-weekly', className: 'section-panel', hidden: !weeklyExpanded }, weeklyCard)
     )
   );
 

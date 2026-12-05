@@ -195,6 +195,48 @@ export async function sendTestNotification() {
   return { mode: 'local', sent: 1 };
 }
 
+export async function sendWeeklyOverviewPush(overview) {
+  const convertedCount = Math.max(
+    overview.convertedEnquiries.length,
+    overview.newClientsInWeek.length
+  );
+  const title = `Weekly Overview (${overview.weekLabel})`;
+  const body =
+    `${overview.sessionsConducted.length} sessions · ` +
+    `${overview.leadsReceived.length} leads · ` +
+    `${convertedCount} converted · ` +
+    `${overview.clientsContactedList.length} contacted · ` +
+    `${overview.dormantClients.length} dormant`;
+
+  if (!isMockMode()) {
+    try {
+      const cfg = await fetchPushConfig();
+      if (cfg.enabled) {
+        const res = await postPushAction('sendWeeklyPush', {
+          weekStart: overview.weekStart,
+          weekEnd: overview.weekEnd,
+        });
+        return { mode: 'cloud', sent: Number(res.sent || 0) };
+      }
+    } catch (err) {
+      throw err;
+    }
+  }
+
+  if (!('serviceWorker' in navigator) || Notification.permission !== 'granted') {
+    throw new Error('Enable notifications first to receive the Weekly Overview push.');
+  }
+  const reg = await navigator.serviceWorker.ready;
+  await reg.showNotification(title, {
+    body,
+    icon: './assets/icons/icon-192.png',
+    badge: './assets/icons/icon-192.png',
+    tag: `weekly-${overview.weekStart}`,
+    data: { url: './?view=weekly' },
+  });
+  return { mode: 'local', sent: 1 };
+}
+
 export function isNotifyBannerDismissed() {
   return localStorage.getItem(DISMISS_BANNER_KEY) === '1';
 }

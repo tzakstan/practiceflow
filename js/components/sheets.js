@@ -220,45 +220,76 @@ const ENQUIRY_NOTIFY_OPTIONS = [
   { value: '0', label: 'Off' },
   { value: 'morning', label: 'Same morning' },
   { value: '1day', label: '1 day before' },
+  { value: '2day', label: '2 days before' },
 ];
 
-function createNotifyBeforeField({ label = 'Phone Reminder Timing', options, initialValue }) {
-  let selected = String(initialValue ?? options[1]?.value ?? '0');
+function createNotifyBeforeField({ label = 'Phone Reminder Timings (Select Multiple)', options, initialValue }) {
+  const validValues = new Set(options.map((o) => o.value));
+  const initialTokens = String(initialValue ?? options[1]?.value ?? '0')
+    .split(',')
+    .map((s) => s.trim())
+    .filter((s) => s && validValues.has(s) && s !== '0');
+
+  const selectedSet = new Set(initialTokens);
+  const helperNode = el('span', { className: 'field-helper' });
+
+  function syncUI() {
+    buttons.forEach((b, idx) => {
+      const val = options[idx].value;
+      const active = val === '0' ? selectedSet.size === 0 : selectedSet.has(val);
+      b.classList.toggle('is-active', active);
+      b.style.background = active ? 'var(--accent)' : '';
+      b.style.color = active ? '#fff' : '';
+      b.style.borderColor = active ? 'var(--accent)' : '';
+    });
+
+    if (selectedSet.size === 0) {
+      helperNode.textContent = 'Reminders off. Tap one or more timings above to enable.';
+    } else {
+      const labels = options
+        .filter((o) => o.value !== '0' && selectedSet.has(o.value))
+        .map((o) => o.label);
+      helperNode.textContent = `Selected (${labels.length}): ${labels.join(', ')}`;
+    }
+  }
 
   const buttons = options.map((opt) =>
     el(
       'button',
       {
         type: 'button',
-        className: `chip-btn ${selected === opt.value ? 'is-active' : ''}`,
-        style:
-          selected === opt.value
-            ? 'background: var(--accent); color: #fff; border-color: var(--accent);'
-            : '',
+        className: 'chip-btn',
         onClick: () => {
-          selected = opt.value;
-          buttons.forEach((b, idx) => {
-            const active = options[idx].value === selected;
-            b.classList.toggle('is-active', active);
-            b.style.background = active ? 'var(--accent)' : '';
-            b.style.color = active ? '#fff' : '';
-            b.style.borderColor = active ? 'var(--accent)' : '';
-          });
+          if (opt.value === '0') {
+            selectedSet.clear();
+          } else if (selectedSet.has(opt.value)) {
+            selectedSet.delete(opt.value);
+          } else {
+            selectedSet.add(opt.value);
+          }
+          syncUI();
         },
       },
       opt.label
     )
   );
 
+  syncUI();
+
   return {
     wrapper: el(
       'div',
       { className: 'field' },
       el('label', { className: 'field-label' }, label),
-      el('div', { className: 'fee-presets' }, ...buttons)
+      el('div', { className: 'fee-presets' }, ...buttons),
+      helperNode
     ),
     getValue() {
-      return selected;
+      if (selectedSet.size === 0) return '0';
+      return options
+        .filter((o) => o.value !== '0' && selectedSet.has(o.value))
+        .map((o) => o.value)
+        .join(',');
     },
   };
 }
@@ -1725,7 +1756,7 @@ export function openSettingsSheet() {
     el(
       'p',
       { className: 'field-helper', style: 'text-align: center; margin: 4px 0 0;' },
-      'Therapist Manager · Build v12'
+      'Therapist Manager · Build v13'
     )
   );
 

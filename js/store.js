@@ -7,7 +7,15 @@ import {
   saveCachedDataset,
   syncMutations,
 } from './api.js';
-import { addDaysISO, generateId, parseDurationMins, parseFeeINR, todayISO } from './utils.js';
+import {
+  addDaysISO,
+  formatShortDate,
+  generateId,
+  parseDurationMins,
+  parseFeeINR,
+  toLocalISODate,
+  todayISO,
+} from './utils.js';
 
 const listeners = new Set();
 let mutationEpoch = 0;
@@ -23,7 +31,8 @@ export const state = {
   lastError: '',
   lastSyncedAt: null,
   activeTab: 'today',
-  expandedTodayCategory: null, // null = all minimised by default; 'sessions' | 'followups' | 'payments'
+  expandedTodayCategory: null, // null = all minimised by default; 'sessions' | 'followups' | 'payments' | 'weekly'
+  weeklyOffset: 0,
   calendarYear: null,
   calendarMonth: null,
   selectedCalendarDate: null,
@@ -687,4 +696,154 @@ export function getClientStats(clientId) {
     daysSinceLastSession,
     needsCheckIn,
   };
+}
+
+export function getWeeklyOverview(offsetWeeks = 0) {
+  const now = new Date();
+  const base = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offsetWeeks * 7);
+  // Monday-start week (Mon=1..Sun=7)
+  const jsDay = base.getDay();
+  const isoDay = jsDay === 0 ? 7 : jsDay;
+  const monDate = new Date(base.getFullYear(), base.getMonth(), base.getDate() - (isoDay - 1));
+  const sunDate = new Date(monDate.getFullYear(), monDate.getMonth(), monDate.getDate() + 6);
+
+  const weekStart = toLocalISODate(monDate);
+  const weekEnd = toLocalISODate(sunDate);
+  const weekLabel = `${formatShortDate(weekStart)} – ${formatShortDate(weekEnd)}, ${sunDate.getFullYear()}`;
+  const today = todayISO();
+
+  const paymentBySession = new Map(state.payments.map((p) => [p.Session_ID, p]));
+
+  const sessionsConducted = state.sessions
+    .filter((s) => s.Status === 'Done' && s.Date >= weekStart && s.Date <= weekEnd)
+    .slice()
+    .sort((a, b) => String(a.Date).localeCompare(String(b.Date)) || String(a.Time).localeCompare(String(b.Time)))
+    .map((s) => {
+      const pay = paymentBySession.get(s.Session_ID);
+      return {
+        ...s,
+        durationMins: parseDurationMins(s.Duration, 60),
+        amount: pay ? Number(pay.Amount) || 0 : 0,
+        paymentStatus: pay ? pay.Status : 'Pending',
+      };
+    });
+
+  const sessionsScheduled = state.sessions.filter(
+    (s) => s.Status === 'Scheduled' && s.Date >= weekStart && s.Date <= weekEnd
+  );
+
+  const totalMinutes = sessionsConducted.reduce((sum, s) => sum + s.durationMins, 0);
+  const billedINR = sessionsConducted.reduce((sum, s) => sum + s.amount, 0);
+  const collectedINR = state.payments
+    .filter((p) => p.Status === 'Paid' && p.Paid_Date >= weekStart && p.Paid_Date <= weekEnd)
+    .reduce((sum, p) => sum + (Number(p.Amount) || 0), 0);
+
+  const leadsReceived = state.enquiries.filter(
+    (e) => e.Date >= weekStart && e.Date <= weekEnd
+  );
+
+  const convertedEnquiries = state.enquiries.filter(
+    (e) => e.Status === 'Converted' && e.Date >= weekStart && e.Date <= weekEnd
+  );
+  const newClientsInWeek = state.clients.filter(
+    (c) => c.Created_Date >= weekStart && c.Created_Date <= weekEnd
+  );
+
+  const contactedEnquiries = state.enquiries.filter(
+    (e) =>
+      e.Status === 'Contacted' &&
+      ((e.Date >= weekStart && e.Date <= weekEnd) ||
+        (e.FollowUp_Date >= weekStart && e.FollowUp_Date <= weekEnd))
+  );
+
+  // Unique active clients seen or communicated with this week
+  const clientsContactedMap = new Map();
+  for (const s of sessionsConducted) {
+    clientsContactedMap.set(s.Client_ID, {
+      id: s.Client_ID,
+      name: s.Client_Name,
+      kind: 'Session Conducted',
+      date: s.Date,
+    });
+  }
+  for (const e of contactedEnquiries) {
+    clientsContactedMap.set(e.Enquiry_ID, {
+      id: e.Enquiry_ID,
+      name: e.Name,
+      kind: 'Enquiry Contacted',
+      date: e.FollowUp_Date || e.Date,
+      phone: e.Phone,
+    });
+  }
+
+  // Dormant clients (Active clients with no upcoming session & >= 21 days since last session, or never seen in 21+ days)
+  const dormantClients = [];
+  for (const c of state.clients) {
+    if (c.Status !== 'Active') continue;
+    const stats = getClientStats(c.Client_ID);
+    const hasUpcoming = stats.sessions.some((s) => s.Status === 'Scheduled' && s.Date >= today);
+    if (hasUpcoming) continue;
+
+    let gapDays = stats.daysSinceLastSession;
+    let lastDate = stats.sessions[0]?.Date || '';
+    if (gapDays === null && c.Created_Date) {
+      const diffMs = new Date(`${today}T00:00:00`) - new Date(`${c.Created_Date}T00:00:00`);
+      gapDays = Math.max(0, Math.round(diffMs / 86400000));
+      lastDate = c.Created_Date;
+    }
+
+    if (gapDays !== null && gapDays >= 21) {
+      dormantClients.push({
+        client: c,
+        gapDays,
+        lastDate,
+        balanceDue: stats.balanceDue,
+      });
+    }
+  }
+  dormantClients.sort((a, b) => b.gapDays - a.gapDays);
+
+  return {
+    offsetWeeks,
+    weekStart,
+    weekEnd,
+    weekLabel,
+    sessionsConducted,
+    sessionsScheduled,
+    totalMinutes,
+    billedINR,
+    collectedINR,
+    leadsReceived,
+    convertedEnquiries,
+    newClientsInWeek,
+    contactedEnquiries,
+    clientsContactedList: Array.from(clientsContactedMap.values()),
+    dormantClients,
+  };
+}
+
+export async function saveWeeklyReportToSheets(overview) {
+  if (isMockMode()) {
+    return {
+      ok: false,
+      error: 'Demo Mode is active. Switch to Live Google Sheets in Settings to save to the Weekly_Reports tab.',
+    };
+  }
+
+  const record = {
+    Report_ID: `WK-${overview.weekStart}`,
+    Week_Range: `${overview.weekStart} to ${overview.weekEnd}`,
+    Generated_At: new Date().toISOString().slice(0, 16).replace('T', ' '),
+    Sessions_Conducted: overview.sessionsConducted.length,
+    Leads_Received: overview.leadsReceived.length,
+    Clients_Converted: Math.max(overview.convertedEnquiries.length, overview.newClientsInWeek.length),
+    Clients_Contacted: overview.clientsContactedList.length,
+    Dormant_Clients_Count: overview.dormantClients.length,
+    Dormant_Client_Names: overview.dormantClients.map((d) => `${d.client.Name} (${d.gapDays}d)`).join(', '),
+    Revenue_INR: overview.billedINR,
+  };
+
+  return syncMutations([
+    { entity: 'weeklyReports', type: 'upsert', idField: 'Report_ID', record },
+  ]);
 }

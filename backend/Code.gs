@@ -84,6 +84,24 @@ var SCHEMA = {
     textCols: [1, 2, 3, 8],
     inrCols: [5],
   },
+  weeklyReports: {
+    sheetName: 'Weekly_Reports',
+    idField: 'Report_ID',
+    headers: [
+      'Report_ID',
+      'Week_Range',
+      'Generated_At',
+      'Sessions_Conducted',
+      'Leads_Received',
+      'Clients_Converted',
+      'Clients_Contacted',
+      'Dormant_Clients_Count',
+      'Dormant_Client_Names',
+      'Revenue_INR',
+    ],
+    textCols: [1, 2, 3, 9],
+    inrCols: [10],
+  },
 };
 
 /**
@@ -313,6 +331,11 @@ function doPost(e) {
       return jsonResponse_({ ok: true, sent: testRes.sent || 0, failed: testRes.failed || 0 });
     }
 
+    if (action === 'sendWeeklyPush') {
+      var wkRes = sendWeeklyDigest_(ss, body.weekStart || '', body.weekEnd || '');
+      return jsonResponse_({ ok: true, sent: wkRes.sent || 0, failed: wkRes.failed || 0 });
+    }
+
     return jsonResponse_({ ok: false, error: 'Unknown POST action.' });
   } catch (err) {
     return jsonResponse_({ ok: false, error: err.message || String(err) });
@@ -387,6 +410,11 @@ function applyOperation_(ss, op) {
   }
   var def = SCHEMA[op.entity];
   var sheet = ss.getSheetByName(def.sheetName);
+  if (!sheet && op.entity === 'weeklyReports') {
+    sheet = ss.insertSheet(def.sheetName);
+    sheet.getRange(1, 1, 1, def.headers.length).setValues([def.headers]);
+    sheet.setFrozenRows(1);
+  }
   if (!sheet) {
     throw new Error('Sheet "' + def.sheetName + '" not found. Run setupDatabase() first.');
   }
@@ -714,15 +742,13 @@ function sendScheduledReminders() {
     sentMap[morningKey] = true;
   }
 
-  // 2. Per-Session Reminders respecting Notify_Before (15, 30, 60, 120, 1440 mins, or 0/off)
+  // 2. Per-Session Reminders supporting multi-select Notify_Before (e.g. "1440,60,15")
   sessions.forEach(function (ses) {
     if (ses.Status !== 'Scheduled' || !ses.Date || !ses.Time) return;
     var notifyRaw = String(ses.Notify_Before !== undefined && ses.Notify_Before !== '' ? ses.Notify_Before : '30').trim().toLowerCase();
     if (notifyRaw === '0' || notifyRaw === 'off' || notifyRaw === 'none') return;
 
-    var leadMins = Number(notifyRaw);
-    if (isNaN(leadMins) || leadMins <= 0) leadMins = 30;
-
+    var tokens = notifyRaw.split(',');
     var timeMatch = String(ses.Time).match(/^(\d{1,2}):(\d{2})/);
     if (!timeMatch) return;
     var hhmm = ('0' + timeMatch[1]).slice(-2) + ':' + timeMatch[2];
@@ -734,54 +760,154 @@ function sendScheduledReminders() {
     }
 
     var diffMins = Math.round((sesDateObj.getTime() - now.getTime()) / 60000);
-    var minWin = Math.max(0, leadMins - 15);
-    var maxWin = leadMins + 15;
-    var sesKey = 'ses:' + ses.Session_ID + ':' + leadMins + ':' + todayStr;
 
-    if (!sentMap[sesKey] && diffMins >= minWin && diffMins <= maxWin) {
-      var leadText =
-        leadMins >= 1440
-          ? 'Tomorrow'
-          : leadMins >= 60
-          ? 'In ~' + Math.round(diffMins / 60) + ' hr' + (Math.round(diffMins / 60) > 1 ? 's' : '')
-          : 'In ~' + diffMins + ' mins';
-      dispatchPushNotification_(ss, {
-        title: leadText + ': ' + ses.Client_Name,
-        body: (ses.Date === todayStr ? 'Today ' : ses.Date + ' ') + formatTime12_(ses.Time) + ' · ' + (ses.Mode || 'Session'),
-        tag: sesKey,
-        url: './',
-      });
-      sentMap[sesKey] = true;
-    }
-  });
+    tokens.forEach(function (tok) {
+      var cleaned = String(tok || '').trim();
+      if (!cleaned || cleaned === '0' || cleaned === 'off' || cleaned === 'none') return;
+      var leadMins = Number(cleaned);
+      if (isNaN(leadMins) || leadMins <= 0) return;
 
-  // 3. Per-Enquiry Follow-up Reminders (morning on day or 1 day before, 8:00 AM - 9:00 AM)
-  if (nowMinutes >= 8 * 60 && nowMinutes <= 9 * 60) {
-    enquiries.forEach(function (enq) {
-      if ((enq.Status !== 'New' && enq.Status !== 'Contacted') || !enq.FollowUp_Date) return;
-      var notifyMode = String(enq.Notify_Before || 'morning').trim().toLowerCase();
-      if (notifyMode === '0' || notifyMode === 'off' || notifyMode === 'none') return;
+      var minWin = Math.max(0, leadMins - 15);
+      var maxWin = leadMins + 15;
+      var sesKey = 'ses:' + ses.Session_ID + ':' + leadMins + ':' + todayStr;
 
-      var enqKey = 'enq:' + enq.Enquiry_ID + ':' + notifyMode + ':' + todayStr;
-      if (sentMap[enqKey]) return;
-
-      var shouldSend =
-        (notifyMode === 'morning' && enq.FollowUp_Date === todayStr) ||
-        (notifyMode === '1day' && enq.FollowUp_Date === tomorrowStr);
-
-      if (shouldSend) {
+      if (!sentMap[sesKey] && diffMins >= minWin && diffMins <= maxWin) {
+        var leadText =
+          leadMins >= 1440
+            ? 'Tomorrow'
+            : leadMins >= 60
+            ? 'In ~' + Math.round(diffMins / 60) + ' hr' + (Math.round(diffMins / 60) > 1 ? 's' : '')
+            : 'In ~' + diffMins + ' mins';
         dispatchPushNotification_(ss, {
-          title: (notifyMode === '1day' ? 'Follow-up tomorrow: ' : 'Follow-up today: ') + enq.Name,
-          body: enq.Brief_Concern || enq.Phone || 'Scheduled enquiry follow-up',
-          tag: enqKey,
+          title: leadText + ': ' + ses.Client_Name,
+          body: (ses.Date === todayStr ? 'Today ' : ses.Date + ' ') + formatTime12_(ses.Time) + ' · ' + (ses.Mode || 'Session'),
+          tag: sesKey,
           url: './',
         });
-        sentMap[enqKey] = true;
+        sentMap[sesKey] = true;
       }
+    });
+  });
+
+  // 3. Per-Enquiry Follow-up Reminders supporting multi-select (e.g. "2day,1day,morning")
+  if (nowMinutes >= 8 * 60 && nowMinutes <= 9 * 60) {
+    var twoDaysStr = Utilities.formatDate(new Date(now.getTime() + 48 * 60 * 60 * 1000), tz, 'yyyy-MM-dd');
+    enquiries.forEach(function (enq) {
+      if ((enq.Status !== 'New' && enq.Status !== 'Contacted') || !enq.FollowUp_Date) return;
+      var notifyRaw = String(enq.Notify_Before || 'morning').trim().toLowerCase();
+      if (notifyRaw === '0' || notifyRaw === 'off' || notifyRaw === 'none') return;
+
+      notifyRaw.split(',').forEach(function (tok) {
+        var notifyMode = String(tok || '').trim();
+        if (!notifyMode || notifyMode === '0' || notifyMode === 'off' || notifyMode === 'none') return;
+
+        var enqKey = 'enq:' + enq.Enquiry_ID + ':' + notifyMode + ':' + todayStr;
+        if (sentMap[enqKey]) return;
+
+        var shouldSend =
+          (notifyMode === 'morning' && enq.FollowUp_Date === todayStr) ||
+          (notifyMode === '1day' && enq.FollowUp_Date === tomorrowStr) ||
+          (notifyMode === '2day' && enq.FollowUp_Date === twoDaysStr);
+
+        if (shouldSend) {
+          var prefix =
+            notifyMode === '2day'
+              ? 'Follow-up in 2 days: '
+              : notifyMode === '1day'
+              ? 'Follow-up tomorrow: '
+              : 'Follow-up today: ';
+          dispatchPushNotification_(ss, {
+            title: prefix + enq.Name,
+            body: enq.Brief_Concern || enq.Phone || 'Scheduled enquiry follow-up',
+            tag: enqKey,
+            url: './',
+          });
+          sentMap[enqKey] = true;
+        }
+      });
     });
   }
 
+  // 4. Weekly Overview Digest (Sunday 7:00 PM - 7:45 PM)
+  var dayOfWeek = Utilities.formatDate(now, tz, 'u'); // 1=Mon .. 7=Sun
+  var weeklyKey = 'weekly:' + todayStr;
+  if (dayOfWeek === '7' && !sentMap[weeklyKey] && nowMinutes >= 19 * 60 && nowMinutes <= 19 * 60 + 45) {
+    sendWeeklyDigest_(ss, '', '');
+    sentMap[weeklyKey] = true;
+  }
+
   props.setProperty(PROP_SENT_MAP, JSON.stringify(sentMap));
+}
+
+function sendWeeklyDigest_(ss, startOverride, endOverride) {
+  var tz = ss.getSpreadsheetTimeZone();
+  var now = new Date();
+  var todayStr = Utilities.formatDate(now, tz, 'yyyy-MM-dd');
+
+  // Default to current Monday..Sunday week
+  var isoDay = Number(Utilities.formatDate(now, tz, 'u')); // 1..7
+  var monDate = new Date(now.getTime() - (isoDay - 1) * 86400000);
+  var sunDate = new Date(monDate.getTime() + 6 * 86400000);
+  var weekStart = startOverride || Utilities.formatDate(monDate, tz, 'yyyy-MM-dd');
+  var weekEnd = endOverride || Utilities.formatDate(sunDate, tz, 'yyyy-MM-dd');
+
+  var sessions = readEntity_(ss, 'sessions');
+  var enquiries = readEntity_(ss, 'enquiries');
+  var clients = readEntity_(ss, 'clients');
+
+  var conducted = sessions.filter(function (s) {
+    return s.Status === 'Done' && s.Date >= weekStart && s.Date <= weekEnd;
+  }).length;
+  var leads = enquiries.filter(function (e) {
+    return e.Date >= weekStart && e.Date <= weekEnd;
+  }).length;
+  var converted = enquiries.filter(function (e) {
+    return e.Status === 'Converted' && e.Date >= weekStart && e.Date <= weekEnd;
+  }).length;
+  var contacted = enquiries.filter(function (e) {
+    return e.Status === 'Contacted' && e.Date >= weekStart && e.Date <= weekEnd;
+  }).length;
+
+  var dormantCount = 0;
+  clients.forEach(function (c) {
+    if (c.Status !== 'Active') return;
+    var cSessions = sessions.filter(function (s) {
+      return s.Client_ID === c.Client_ID && s.Status !== 'Cancelled' && s.Date;
+    });
+    var hasUpcoming = cSessions.some(function (s) {
+      return s.Status === 'Scheduled' && s.Date >= todayStr;
+    });
+    if (hasUpcoming) return;
+    if (!cSessions.length) {
+      dormantCount += 1;
+      return;
+    }
+    cSessions.sort(function (a, b) {
+      return String(b.Date).localeCompare(String(a.Date));
+    });
+    var lastMs = Utilities.parseDate(cSessions[0].Date, tz, 'yyyy-MM-dd').getTime();
+    var todayMs = Utilities.parseDate(todayStr, tz, 'yyyy-MM-dd').getTime();
+    if (Math.round((todayMs - lastMs) / 86400000) >= 21) {
+      dormantCount += 1;
+    }
+  });
+
+  return dispatchPushNotification_(ss, {
+    title: 'Weekly Overview (' + weekStart + ' to ' + weekEnd + ')',
+    body:
+      conducted +
+      ' sessions · ' +
+      leads +
+      ' leads · ' +
+      converted +
+      ' converted · ' +
+      contacted +
+      ' contacted · ' +
+      dormantCount +
+      ' dormant',
+    tag: 'weekly-' + weekStart,
+    url: './?view=weekly',
+  });
 }
 
 function formatTime12_(time24) {

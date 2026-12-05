@@ -177,7 +177,12 @@ const gate = mountPrivacyGate({
     unlocked = true;
     appShell.hidden = false;
     await initializeData();
-    render();
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('view') === 'weekly') {
+      setState({ activeTab: 'today', expandedTodayCategory: 'weekly' });
+    } else {
+      render();
+    }
   },
 });
 
