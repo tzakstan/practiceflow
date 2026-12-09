@@ -9,6 +9,7 @@ import {
 } from './api.js';
 import {
   addDaysISO,
+  formatReadableTime,
   formatShortDate,
   generateId,
   parseDurationMins,
@@ -292,6 +293,103 @@ export async function updateClient(clientId, patch) {
 /**
  * Books a session and creates a linked Pending Payment record with the flexible INR fee.
  */
+function parseSessionIntervalMs(dateStr, timeStr, durationMins = 60) {
+  const dm = String(dateStr || '')
+    .trim()
+    .match(/^(\d{4})-(\d{2})-(\d{2})/);
+  const tm = String(timeStr || '')
+    .trim()
+    .match(/^(\d{1,2}):(\d{2})/);
+  if (!dm || !tm) return null;
+  const year = Number(dm[1]);
+  const month = Number(dm[2]) - 1;
+  const day = Number(dm[3]);
+  const hours = Number(tm[1]);
+  const mins = Number(tm[2]);
+  if (hours > 23 || mins > 59) return null;
+  const startMs = new Date(year, month, day, hours, mins, 0, 0).getTime();
+  if (!Number.isFinite(startMs)) return null;
+  const dur = parseDurationMins(durationMins, 60);
+  return { startMs, endMs: startMs + dur * 60000, duration: dur };
+}
+
+export function findSessionOverlap({ date, time, duration = 60, excludeSessionId = null }) {
+  const candidate = parseSessionIntervalMs(date, time, duration);
+  if (!candidate) return null;
+
+  const matches = [];
+  for (const s of state.sessions) {
+    if (excludeSessionId && s.Session_ID === excludeSessionId) continue;
+    if (s.Status === 'Cancelled' || s.Status === 'No-Show') continue;
+    const existing = parseSessionIntervalMs(s.Date, s.Time, s.Duration);
+    if (!existing) continue;
+    if (candidate.startMs < existing.endMs && existing.startMs < candidate.endMs) {
+      matches.push({ session: s, startMs: existing.startMs });
+    }
+  }
+  if (!matches.length) return null;
+  matches.sort((a, b) => a.startMs - b.startMs);
+  return matches[0].session;
+}
+
+export function formatSessionEndTime(timeStr, durationMins = 60) {
+  const tm = String(timeStr || '')
+    .trim()
+    .match(/^(\d{1,2}):(\d{2})/);
+  if (!tm) return '';
+  const totalMins = (Number(tm[1]) * 60 + Number(tm[2]) + parseDurationMins(durationMins, 60)) % 1440;
+  const hh = String(Math.floor(totalMins / 60)).padStart(2, '0');
+  const mm = String(totalMins % 60).padStart(2, '0');
+  return formatReadableTime(`${hh}:${mm}`);
+}
+
+export function formatOverlapMessage(conflict) {
+  if (!conflict) return '';
+  const dur = parseDurationMins(conflict.Duration, 60);
+  const startLabel = formatReadableTime(conflict.Time);
+  const endLabel = formatSessionEndTime(conflict.Time, dur);
+  const range = endLabel ? `${startLabel} – ${endLabel}` : startLabel;
+  return `Overlaps with ${conflict.Client_Name} (${range}, ${dur} mins)`;
+}
+
+export function findNextAvailableTimeSlot({
+  date,
+  startAfterTime = '09:00',
+  duration = 60,
+  excludeSessionId = null,
+}) {
+  const targetDate = date || todayISO();
+  const dur = parseDurationMins(duration, 60);
+  const tm = String(startAfterTime || '09:00')
+    .trim()
+    .match(/^(\d{1,2}):(\d{2})/);
+  let cursorMins = tm ? Number(tm[1]) * 60 + Number(tm[2]) : 9 * 60;
+  const latestStartMins = 22 * 60;
+
+  while (cursorMins <= latestStartMins) {
+    const hh = String(Math.floor(cursorMins / 60)).padStart(2, '0');
+    const mm = String(cursorMins % 60).padStart(2, '0');
+    const timeCandidate = `${hh}:${mm}`;
+    const conflict = findSessionOverlap({
+      date: targetDate,
+      time: timeCandidate,
+      duration: dur,
+      excludeSessionId,
+    });
+    if (!conflict) return timeCandidate;
+
+    const conflictRange = parseSessionIntervalMs(conflict.Date, conflict.Time, conflict.Duration);
+    const candRange = parseSessionIntervalMs(targetDate, timeCandidate, dur);
+    if (conflictRange && candRange && conflictRange.endMs > candRange.startMs) {
+      const deltaMins = Math.ceil((conflictRange.endMs - candRange.startMs) / 60000);
+      cursorMins += Math.max(15, deltaMins);
+    } else {
+      cursorMins += 15;
+    }
+  }
+  return null;
+}
+
 export async function bookSession({
   clientId,
   date,
@@ -304,14 +402,26 @@ export async function bookSession({
   const client = state.clients.find((c) => c.Client_ID === clientId);
   if (!client) return { ok: false, error: 'Please select a client' };
 
+  const resolvedDate = date || todayISO();
+  const resolvedTime = time || '16:00';
   const resolvedFee = parseFeeINR(feeAmount, client.Standard_Fee || 0);
   const resolvedDuration = parseDurationMins(duration, 60);
+
+  const conflict = findSessionOverlap({
+    date: resolvedDate,
+    time: resolvedTime,
+    duration: resolvedDuration,
+  });
+  if (conflict) {
+    return { ok: false, error: formatOverlapMessage(conflict), conflict };
+  }
+
   const sessionRecord = {
     Session_ID: generateId('SES'),
     Client_ID: client.Client_ID,
     Client_Name: client.Name,
-    Date: date || todayISO(),
-    Time: time || '16:00',
+    Date: resolvedDate,
+    Time: resolvedTime,
     Mode: mode || 'Online',
     Status: 'Scheduled',
     Session_Notes: '',
@@ -365,13 +475,26 @@ export async function markSessionDone(
     existingPayment ? existingPayment.Amount : client?.Standard_Fee || 0
   );
 
+  const existingDuration = parseDurationMins(session.Duration, 60);
+  const resolvedDuration =
+    duration !== undefined ? parseDurationMins(duration, existingDuration) : existingDuration;
+
+  if (resolvedDuration > existingDuration) {
+    const conflict = findSessionOverlap({
+      date: session.Date,
+      time: session.Time,
+      duration: resolvedDuration,
+      excludeSessionId: sessionId,
+    });
+    if (conflict) {
+      return { ok: false, error: formatOverlapMessage(conflict), conflict };
+    }
+  }
+
   const updatedSession = {
     ...session,
     Status: 'Done',
-    Duration:
-      duration !== undefined
-        ? parseDurationMins(duration, parseDurationMins(session.Duration, 60))
-        : parseDurationMins(session.Duration, 60),
+    Duration: resolvedDuration,
     Session_Notes: (sessionNotes ?? session.Session_Notes ?? '').trim(),
     Next_Steps: (nextSteps ?? session.Next_Steps ?? '').trim(),
   };
@@ -420,12 +543,25 @@ export async function updateSessionNotes(sessionId, { sessionNotes, nextSteps, d
   const session = state.sessions.find((s) => s.Session_ID === sessionId);
   if (!session) return { ok: false, error: 'Session not found' };
 
+  const existingDuration = parseDurationMins(session.Duration, 60);
+  const resolvedDuration =
+    duration !== undefined ? parseDurationMins(duration, existingDuration) : existingDuration;
+
+  if (resolvedDuration > existingDuration) {
+    const conflict = findSessionOverlap({
+      date: session.Date,
+      time: session.Time,
+      duration: resolvedDuration,
+      excludeSessionId: sessionId,
+    });
+    if (conflict) {
+      return { ok: false, error: formatOverlapMessage(conflict), conflict };
+    }
+  }
+
   const updated = {
     ...session,
-    Duration:
-      duration !== undefined
-        ? parseDurationMins(duration, parseDurationMins(session.Duration, 60))
-        : parseDurationMins(session.Duration, 60),
+    Duration: resolvedDuration,
     Notify_Before:
       notifyBefore !== undefined ? String(notifyBefore) : session.Notify_Before ?? '30',
     Session_Notes: (sessionNotes ?? '').trim(),
@@ -447,15 +583,29 @@ export async function rescheduleSession(
   const session = state.sessions.find((s) => s.Session_ID === sessionId);
   if (!session) return { ok: false, error: 'Session not found' };
 
+  const resolvedDate = date || session.Date;
+  const resolvedTime = time || session.Time;
+  const resolvedDuration =
+    duration !== undefined
+      ? parseDurationMins(duration, parseDurationMins(session.Duration, 60))
+      : parseDurationMins(session.Duration, 60);
+
+  const conflict = findSessionOverlap({
+    date: resolvedDate,
+    time: resolvedTime,
+    duration: resolvedDuration,
+    excludeSessionId: sessionId,
+  });
+  if (conflict) {
+    return { ok: false, error: formatOverlapMessage(conflict), conflict };
+  }
+
   const updatedSession = {
     ...session,
-    Date: date || session.Date,
-    Time: time || session.Time,
+    Date: resolvedDate,
+    Time: resolvedTime,
     Mode: mode || session.Mode,
-    Duration:
-      duration !== undefined
-        ? parseDurationMins(duration, parseDurationMins(session.Duration, 60))
-        : parseDurationMins(session.Duration, 60),
+    Duration: resolvedDuration,
     Notify_Before:
       notifyBefore !== undefined ? String(notifyBefore) : session.Notify_Before ?? '30',
   };

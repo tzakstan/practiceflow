@@ -9,6 +9,9 @@ import {
   deleteClient,
   deleteEnquiry,
   deleteSession,
+  findNextAvailableTimeSlot,
+  findSessionOverlap,
+  formatOverlapMessage,
   markPaymentPaid,
   markSessionDone,
   refreshFromBackend,
@@ -24,6 +27,7 @@ import {
   el,
   formatDateTime,
   formatINR,
+  formatReadableTime,
   hashPin,
   parseDurationMins,
   parseFeeINR,
@@ -192,6 +196,7 @@ function createDurationField({ label = 'Duration (Minutes)', initialMins = 60 } 
           className: 'chip-btn tabular',
           onClick: () => {
             input.value = String(mins);
+            input.dispatchEvent(new Event('input', { bubbles: true }));
           },
         },
         `${mins} mins`
@@ -201,10 +206,91 @@ function createDurationField({ label = 'Duration (Minutes)', initialMins = 60 } 
 
   return {
     wrapper: el('div', { className: 'field' }, el('label', { className: 'field-label' }, label), input, presetRow),
+    input,
     getValue() {
       return parseDurationMins(input.value, 60);
     },
+    onChange(handler) {
+      input.addEventListener('input', handler);
+      input.addEventListener('change', handler);
+    },
   };
+}
+
+function createSlotConflictChecker({
+  getDate,
+  getTime,
+  getDuration,
+  excludeSessionId = null,
+  minDurationToFlag = 0,
+  onApplySuggestedTime,
+}) {
+  const titleNode = el('strong', { className: 'slot-conflict-title' }, 'Time slot already booked');
+  const detailNode = el('p', { className: 'slot-conflict-detail' }, '');
+  const suggestBtn = el(
+    'button',
+    {
+      type: 'button',
+      className: 'btn btn--outline btn--sm',
+      hidden: true,
+    },
+    ''
+  );
+
+  let lastSuggestedTime = null;
+  suggestBtn.addEventListener('click', () => {
+    if (lastSuggestedTime && onApplySuggestedTime) {
+      onApplySuggestedTime(lastSuggestedTime);
+      check();
+    }
+  });
+
+  const banner = el(
+    'div',
+    { className: 'slot-conflict-banner', role: 'alert', hidden: true },
+    titleNode,
+    detailNode,
+    suggestBtn
+  );
+
+  function check() {
+    const date = getDate();
+    const time = getTime();
+    const duration = getDuration();
+    if (minDurationToFlag && duration <= minDurationToFlag) {
+      banner.hidden = true;
+      return null;
+    }
+
+    const conflict = findSessionOverlap({ date, time, duration, excludeSessionId });
+    if (!conflict) {
+      banner.hidden = true;
+      lastSuggestedTime = null;
+      return null;
+    }
+
+    detailNode.textContent = formatOverlapMessage(conflict);
+    if (onApplySuggestedTime) {
+      lastSuggestedTime = findNextAvailableTimeSlot({
+        date,
+        startAfterTime: time || '09:00',
+        duration,
+        excludeSessionId,
+      });
+      if (lastSuggestedTime) {
+        suggestBtn.textContent = `Use free slot (${formatReadableTime(lastSuggestedTime)})`;
+        suggestBtn.hidden = false;
+      } else {
+        suggestBtn.hidden = true;
+      }
+    } else {
+      suggestBtn.hidden = true;
+    }
+    banner.hidden = false;
+    return conflict;
+  }
+
+  return { banner, check };
 }
 
 const SESSION_NOTIFY_OPTIONS = [
@@ -687,8 +773,17 @@ export function openBookSessionSheet({ preselectedClientId, preselectedDate } = 
     )
   );
 
-  const dateInput = el('input', { type: 'date', className: 'input', value: preselectedDate || todayISO() });
-  const timeInput = el('input', { type: 'time', className: 'input', value: '16:30' });
+  const initialDate = preselectedDate || todayISO();
+  const initialDuration = loadSettings().DEFAULT_DURATION_MINS || 60;
+  const suggestedStart =
+    findNextAvailableTimeSlot({
+      date: initialDate,
+      startAfterTime: '16:30',
+      duration: initialDuration,
+    }) || '16:30';
+
+  const dateInput = el('input', { type: 'date', className: 'input', value: initialDate, required: true });
+  const timeInput = el('input', { type: 'time', className: 'input', value: suggestedStart, required: true });
 
   let selectedMode = 'Online';
   const btnOnline = el('button', { type: 'button', className: 'seg-btn is-active' }, 'Online');
@@ -710,8 +805,23 @@ export function openBookSessionSheet({ preselectedClientId, preselectedDate } = 
 
   const durationField = createDurationField({
     label: 'Session Duration (Minutes)',
-    initialMins: loadSettings().DEFAULT_DURATION_MINS || 60,
+    initialMins: initialDuration,
   });
+
+  const slotChecker = createSlotConflictChecker({
+    getDate: () => dateInput.value,
+    getTime: () => timeInput.value,
+    getDuration: () => durationField.getValue(),
+    onApplySuggestedTime: (freeTime) => {
+      timeInput.value = freeTime;
+    },
+  });
+
+  dateInput.addEventListener('change', () => slotChecker.check());
+  dateInput.addEventListener('input', () => slotChecker.check());
+  timeInput.addEventListener('change', () => slotChecker.check());
+  timeInput.addEventListener('input', () => slotChecker.check());
+  durationField.onChange(() => slotChecker.check());
 
   const notifyField = createNotifyBeforeField({
     label: 'Phone Notification Reminder',
@@ -733,9 +843,15 @@ export function openBookSessionSheet({ preselectedClientId, preselectedDate } = 
       onSubmit: async (e) => {
         e.preventDefault();
         if (!feeField.validateRequired()) return;
+        const conflict = slotChecker.check();
+        if (conflict) {
+          showToast(formatOverlapMessage(conflict), { isError: true });
+          slotChecker.banner.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          return;
+        }
         submitBtn.disabled = true;
         submitBtn.textContent = 'Booking...';
-        await bookSession({
+        const res = await bookSession({
           clientId: clientSelect.value,
           date: dateInput.value,
           time: timeInput.value,
@@ -744,6 +860,13 @@ export function openBookSessionSheet({ preselectedClientId, preselectedDate } = 
           duration: durationField.getValue(),
           notifyBefore: notifyField.getValue(),
         });
+        if (!res?.ok) {
+          submitBtn.disabled = false;
+          submitBtn.textContent = 'Confirm Session';
+          slotChecker.check();
+          showToast(res?.error || 'Could not book session', { isError: true });
+          return;
+        }
         closeSheet();
         showToast('Session booked');
       },
@@ -755,6 +878,7 @@ export function openBookSessionSheet({ preselectedClientId, preselectedDate } = 
       el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Date'), dateInput),
       el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Time'), timeInput)
     ),
+    slotChecker.banner,
     el(
       'div',
       { className: 'field' },
@@ -794,6 +918,15 @@ export function openMarkDoneSheet(session) {
     label: 'Session Duration (Minutes)',
     initialMins: session.Duration || 60,
   });
+
+  const doneSlotChecker = createSlotConflictChecker({
+    getDate: () => session.Date,
+    getTime: () => session.Time,
+    getDuration: () => durationField.getValue(),
+    excludeSessionId: session.Session_ID,
+    minDurationToFlag: parseDurationMins(session.Duration, 60),
+  });
+  durationField.onChange(() => doneSlotChecker.check());
 
   const options = [
     { value: 'UPI', label: 'Paid - UPI' },
@@ -876,6 +1009,12 @@ export function openMarkDoneSheet(session) {
       onSubmit: async (e) => {
         e.preventDefault();
         if (!feeField.validateRequired()) return;
+        const conflict = doneSlotChecker.check();
+        if (conflict) {
+          showToast(formatOverlapMessage(conflict), { isError: true });
+          doneSlotChecker.banner.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          return;
+        }
         saveBtn.disabled = true;
         saveBtn.textContent = 'Saving...';
         const bodyNote = notesField.getValue().trim();
@@ -884,13 +1023,20 @@ export function openMarkDoneSheet(session) {
             ? `[Check-in: ${checkInTag}]\n${bodyNote}`
             : `[Check-in: ${checkInTag}]`
           : bodyNote;
-        await markSessionDone(session.Session_ID, {
+        const res = await markSessionDone(session.Session_ID, {
           paymentChoice,
           amount: feeField.getValue(),
           duration: durationField.getValue(),
           sessionNotes: combinedNotes,
           nextSteps: nextStepsField.getValue(),
         });
+        if (!res?.ok) {
+          saveBtn.disabled = false;
+          saveBtn.textContent = 'Complete Session';
+          doneSlotChecker.check();
+          showToast(res?.error || 'Could not update session', { isError: true });
+          return;
+        }
         closeSheet();
         showToast(
           paymentChoice === 'Pending'
@@ -906,6 +1052,7 @@ export function openMarkDoneSheet(session) {
       el('div', { className: 'card-meta' }, `${formatDateTime(session.Date, session.Time)} · ${session.Mode}`)
     ),
     durationField.wrapper,
+    doneSlotChecker.banner,
     feeField.wrapper,
     el(
       'div',
@@ -1251,8 +1398,8 @@ export function openRescheduleSessionSheet(session) {
   const client = state.clients.find((c) => c.Client_ID === session.Client_ID);
   const linkedPayment = state.payments.find((p) => p.Session_ID === session.Session_ID);
 
-  const dateInput = el('input', { type: 'date', className: 'input', value: session.Date || todayISO() });
-  const timeInput = el('input', { type: 'time', className: 'input', value: session.Time || '16:30' });
+  const dateInput = el('input', { type: 'date', className: 'input', value: session.Date || todayISO(), required: true });
+  const timeInput = el('input', { type: 'time', className: 'input', value: session.Time || '16:30', required: true });
 
   const quickDates = el(
     'div',
@@ -1270,6 +1417,7 @@ export function openRescheduleSessionSheet(session) {
           className: 'chip-btn',
           onClick: () => {
             dateInput.value = addDaysISO(d.days);
+            dateInput.dispatchEvent(new Event('change', { bubbles: true }));
           },
         },
         d.label
@@ -1300,6 +1448,22 @@ export function openRescheduleSessionSheet(session) {
     label: 'Session Duration (Minutes)',
     initialMins: session.Duration || 60,
   });
+
+  const rescheduleSlotChecker = createSlotConflictChecker({
+    getDate: () => dateInput.value,
+    getTime: () => timeInput.value,
+    getDuration: () => durationField.getValue(),
+    excludeSessionId: session.Session_ID,
+    onApplySuggestedTime: (freeTime) => {
+      timeInput.value = freeTime;
+    },
+  });
+
+  dateInput.addEventListener('change', () => rescheduleSlotChecker.check());
+  dateInput.addEventListener('input', () => rescheduleSlotChecker.check());
+  timeInput.addEventListener('change', () => rescheduleSlotChecker.check());
+  timeInput.addEventListener('input', () => rescheduleSlotChecker.check());
+  durationField.onChange(() => rescheduleSlotChecker.check());
 
   const canEditFee = !linkedPayment || linkedPayment.Status !== 'Paid';
   const feeField = canEditFee
@@ -1334,9 +1498,15 @@ export function openRescheduleSessionSheet(session) {
       onSubmit: async (e) => {
         e.preventDefault();
         if (feeField && !feeField.validateRequired()) return;
+        const conflict = rescheduleSlotChecker.check();
+        if (conflict) {
+          showToast(formatOverlapMessage(conflict), { isError: true });
+          rescheduleSlotChecker.banner.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          return;
+        }
         saveBtn.disabled = true;
         saveBtn.textContent = 'Saving...';
-        await rescheduleSession(session.Session_ID, {
+        const res = await rescheduleSession(session.Session_ID, {
           date: dateInput.value,
           time: timeInput.value,
           mode: selectedMode,
@@ -1344,6 +1514,13 @@ export function openRescheduleSessionSheet(session) {
           feeAmount: feeField ? feeField.getValue() : undefined,
           notifyBefore: notifyField.getValue(),
         });
+        if (!res?.ok) {
+          saveBtn.disabled = false;
+          saveBtn.textContent = 'Save Rescheduled Time';
+          rescheduleSlotChecker.check();
+          showToast(res?.error || 'Could not reschedule session', { isError: true });
+          return;
+        }
         closeSheet();
         showToast(`Rescheduled to ${formatDateTime(dateInput.value, timeInput.value)}`);
       },
@@ -1365,6 +1542,7 @@ export function openRescheduleSessionSheet(session) {
       el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'New Time'), timeInput)
     ),
     quickDates,
+    rescheduleSlotChecker.banner,
     el(
       'div',
       { className: 'field' },
@@ -1386,6 +1564,15 @@ export function openEditSessionNotesSheet(session) {
     label: 'Session Duration (Minutes)',
     initialMins: session.Duration || 60,
   });
+
+  const editSlotChecker = createSlotConflictChecker({
+    getDate: () => session.Date,
+    getTime: () => session.Time,
+    getDuration: () => durationField.getValue(),
+    excludeSessionId: session.Session_ID,
+    minDurationToFlag: parseDurationMins(session.Duration, 60),
+  });
+  durationField.onChange(() => editSlotChecker.check());
 
   const notifyField =
     session.Status === 'Scheduled'
@@ -1427,13 +1614,25 @@ export function openEditSessionNotesSheet(session) {
       className: 'form-stack',
       onSubmit: async (e) => {
         e.preventDefault();
+        const conflict = editSlotChecker.check();
+        if (conflict) {
+          showToast(formatOverlapMessage(conflict), { isError: true });
+          editSlotChecker.banner.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          return;
+        }
         saveBtn.disabled = true;
-        await updateSessionNotes(session.Session_ID, {
+        const res = await updateSessionNotes(session.Session_ID, {
           duration: durationField.getValue(),
           notifyBefore: notifyField ? notifyField.getValue() : session.Notify_Before,
           sessionNotes: notesField.getValue(),
           nextSteps: nextField.getValue(),
         });
+        if (!res?.ok) {
+          saveBtn.disabled = false;
+          editSlotChecker.check();
+          showToast(res?.error || 'Could not update session', { isError: true });
+          return;
+        }
         closeSheet();
         showToast('Session updated');
       },
@@ -1445,6 +1644,7 @@ export function openEditSessionNotesSheet(session) {
       el('div', { className: 'card-meta' }, `${formatDateTime(session.Date, session.Time)} · ${session.Mode}`)
     ),
     durationField.wrapper,
+    editSlotChecker.banner,
     notifyField ? notifyField.wrapper : null,
     notesField.wrapper,
     nextField.wrapper,
@@ -1756,7 +1956,7 @@ export function openSettingsSheet() {
     el(
       'p',
       { className: 'field-helper', style: 'text-align: center; margin: 4px 0 0;' },
-      'Therapist Manager · Build v13'
+      'Therapist Manager · Build v14'
     )
   );
 
