@@ -998,40 +998,68 @@ export function generateNextReceiptNo(issueDate) {
 }
 
 export async function createOrUpdateReceipt(payload) {
-  const paymentId = payload?.Payment_ID;
-  if (!paymentId) return { ok: false, error: 'Missing Payment_ID' };
+  const paymentId = String(payload?.Payment_ID || '').trim();
+  const receiptId = String(payload?.Receipt_ID || '').trim();
 
-  const existing = getReceiptByPaymentId(paymentId);
+  let existing = null;
+  if (receiptId) {
+    existing = state.receipts.find((r) => r.Receipt_ID === receiptId) || null;
+  } else if (paymentId) {
+    existing = getReceiptByPaymentId(paymentId);
+  }
+
   const nowIso = new Date().toISOString();
-  const safeCount = Math.max(1, parseInt(payload.Sessions_Count, 10) || 1);
-  const cleanMode = String(payload.Payment_Mode || 'UPI').trim() || 'UPI';
-  const cleanDesc = String(payload.Description || 'Individual Counselling (60m)').trim();
-  const cleanRef = String(payload.Reference_ID || '').trim();
+  const safeCount = Math.max(1, parseInt(payload?.Sessions_Count, 10) || 1);
+  const cleanMode = String(payload?.Payment_Mode || 'UPI').trim() || 'UPI';
+  const cleanDesc = String(payload?.Description || 'Individual Counselling (60m)').trim();
+  const cleanRef = String(payload?.Reference_ID || '').trim();
+  const cleanClientName = String(payload?.Client_Name || existing?.Client_Name || '').trim();
 
-  const record = existing
-    ? {
-        ...existing,
-        Description: cleanDesc,
-        Sessions_Count: safeCount,
-        Payment_Mode: cleanMode,
-        Reference_ID: cleanRef,
-      }
-    : {
-        Receipt_ID: generateId('RCT'),
-        Receipt_No: generateNextReceiptNo(payload.Issue_Date),
-        Issue_Date: payload.Issue_Date || todayISO(),
-        Payment_ID: paymentId,
-        Session_ID: payload.Session_ID || '',
-        Client_ID: payload.Client_ID || '',
-        Client_Name: payload.Client_Name || '',
-        Session_Date: payload.Session_Date || todayISO(),
-        Description: cleanDesc,
-        Sessions_Count: safeCount,
-        Amount: parseFeeINR(payload.Amount, 0),
-        Payment_Mode: cleanMode,
-        Reference_ID: cleanRef,
-        Created_At: nowIso,
-      };
+  if (!cleanClientName) {
+    return { ok: false, error: 'Client name is required for a receipt.' };
+  }
+
+  let record;
+  if (existing) {
+    const isStandalone = !existing.Payment_ID;
+    record = {
+      ...existing,
+      ...(isStandalone
+        ? {
+            Client_ID: payload.Client_ID !== undefined ? String(payload.Client_ID || '') : existing.Client_ID,
+            Client_Name: cleanClientName,
+            Session_Date: payload.Session_Date || existing.Session_Date || todayISO(),
+            Issue_Date: payload.Issue_Date || existing.Issue_Date || todayISO(),
+            Amount:
+              payload.Amount !== undefined
+                ? parseFeeINR(payload.Amount, existing.Amount || 0)
+                : existing.Amount,
+          }
+        : {}),
+      Description: cleanDesc,
+      Sessions_Count: safeCount,
+      Payment_Mode: cleanMode,
+      Reference_ID: cleanRef,
+    };
+  } else {
+    const issueDate = payload?.Issue_Date || todayISO();
+    record = {
+      Receipt_ID: generateId('RCT'),
+      Receipt_No: generateNextReceiptNo(issueDate),
+      Issue_Date: issueDate,
+      Payment_ID: paymentId,
+      Session_ID: payload?.Session_ID || '',
+      Client_ID: payload?.Client_ID || '',
+      Client_Name: cleanClientName,
+      Session_Date: payload?.Session_Date || issueDate,
+      Description: cleanDesc,
+      Sessions_Count: safeCount,
+      Amount: parseFeeINR(payload?.Amount, 0),
+      Payment_Mode: cleanMode,
+      Reference_ID: cleanRef,
+      Created_At: nowIso,
+    };
+  }
 
   const res = await commitOptimistic(
     () => {
@@ -1047,6 +1075,18 @@ export async function createOrUpdateReceipt(payload) {
   );
 
   return { ...res, receipt: record, isNew: !existing };
+}
+
+export async function deleteReceipt(receiptId) {
+  const existing = state.receipts.find((r) => r.Receipt_ID === receiptId);
+  if (!existing) return { ok: false, error: 'Receipt not found' };
+
+  return commitOptimistic(
+    () => {
+      state.receipts = state.receipts.filter((r) => r.Receipt_ID !== receiptId);
+    },
+    [{ entity: 'receipts', type: 'delete', idField: 'Receipt_ID', record: { Receipt_ID: receiptId } }]
+  );
 }
 
 export async function saveWeeklyReportToSheets(overview) {

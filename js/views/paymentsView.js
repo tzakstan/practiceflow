@@ -68,8 +68,20 @@ export function renderPaymentsView() {
   const filters = [
     { key: 'pending', label: `Pending (${pendingList.length})` },
     { key: 'paid', label: `Paid (${paidList.length})` },
+    { key: 'receipts', label: `Receipts (${state.receipts.length})` },
     { key: 'all', label: 'All' },
   ];
+
+  const pastReceiptBtn = el(
+    'button',
+    {
+      type: 'button',
+      className: 'btn btn--soft btn--full',
+      style: 'margin-bottom: 12px;',
+      onClick: () => openReceiptSheet({}),
+    },
+    '+ Issue Past / Pre-App Receipt'
+  );
 
   const filterBar = el(
     'div',
@@ -90,7 +102,69 @@ export function renderPaymentsView() {
   );
 
   const stack = el('div', { className: 'card-stack' });
-  if (!visible.length) {
+  if (state.paymentFilter === 'receipts') {
+    const receiptsSorted = state.receipts
+      .slice()
+      .sort((a, b) => String(b.Issue_Date || '').localeCompare(String(a.Issue_Date || '')));
+    if (!receiptsSorted.length) {
+      stack.appendChild(
+        el(
+          'div',
+          { className: 'empty-card' },
+          el('p', { className: 'empty-title' }, 'No receipts issued yet'),
+          el('p', { className: 'empty-desc' }, 'Tap "+ Issue Past / Pre-App Receipt" above or generate one on any Paid fee.')
+        )
+      );
+    } else {
+      for (const rec of receiptsSorted) {
+        const isStandalone = !rec.Payment_ID;
+        stack.appendChild(
+          el(
+            'article',
+            { className: 'card card--done' },
+            el(
+              'div',
+              { className: 'card-top' },
+              el(
+                'div',
+                {},
+                el('h3', { className: 'card-title' }, rec.Client_Name),
+                el(
+                  'div',
+                  { className: 'card-meta' },
+                  `${rec.Description || 'Individual Counselling'} · Session ${formatShortDate(rec.Session_Date || rec.Issue_Date)}`
+                )
+              ),
+              el(
+                'div',
+                { style: 'text-align: right;' },
+                el('div', { className: 'tabular', style: 'font-size: 17px; font-weight: 700;' }, formatINR(rec.Amount)),
+                el('span', { className: 'badge badge--sage tabular', style: 'margin-top: 4px;' }, rec.Receipt_No)
+              )
+            ),
+            el(
+              'div',
+              { className: 'card-actions card-actions--between' },
+              el(
+                'span',
+                { className: 'card-meta' },
+                `${rec.Payment_Mode || 'UPI'}${isStandalone ? ' · Pre-app / Standalone' : ''}`
+              ),
+              el(
+                'button',
+                {
+                  type: 'button',
+                  className: 'btn btn--soft btn--sm',
+                  onClick: () => openReceiptSheet({ receiptId: rec.Receipt_ID }),
+                },
+                'View / Share PDF'
+              )
+            )
+          )
+        );
+      }
+    }
+  } else if (!visible.length) {
     stack.appendChild(
       el(
         'div',
@@ -202,5 +276,5 @@ export function renderPaymentsView() {
     }
   }
 
-  return el('div', {}, statsRow, filterBar, stack);
+  return el('div', {}, statsRow, pastReceiptBtn, filterBar, stack);
 }

@@ -10,6 +10,7 @@ import {
   createOrUpdateReceipt,
   deleteClient,
   deleteEnquiry,
+  deleteReceipt,
   deleteSession,
   findNextAvailableTimeSlot,
   findSessionOverlap,
@@ -1335,25 +1336,135 @@ export function openMarkPaidSheet(payment) {
 // 7B. Formal Payment Receipt / Bill Generator Sheet
 // ==========================================================================
 
-export function openReceiptSheet(paymentOrId) {
-  const paymentId = typeof paymentOrId === 'string' ? paymentOrId : paymentOrId?.Payment_ID;
-  const payment = state.payments.find((p) => p.Payment_ID === paymentId);
-  if (!payment) {
+export function openReceiptSheet(paymentOrOptions = {}) {
+  let paymentId = '';
+  let receiptId = '';
+  let preselectedClientId = '';
+
+  if (typeof paymentOrOptions === 'string') {
+    paymentId = paymentOrOptions;
+  } else if (paymentOrOptions && typeof paymentOrOptions === 'object') {
+    paymentId = paymentOrOptions.paymentId || paymentOrOptions.Payment_ID || '';
+    receiptId = paymentOrOptions.receiptId || paymentOrOptions.Receipt_ID || '';
+    preselectedClientId = paymentOrOptions.clientId || '';
+  }
+
+  let existingReceipt = receiptId
+    ? state.receipts.find((r) => r.Receipt_ID === receiptId) || null
+    : paymentId
+      ? getReceiptByPaymentId(paymentId)
+      : null;
+
+  const resolvedPaymentId = paymentId || existingReceipt?.Payment_ID || '';
+  const payment = resolvedPaymentId
+    ? state.payments.find((p) => p.Payment_ID === resolvedPaymentId) || null
+    : null;
+
+  if (paymentId && !payment && !existingReceipt) {
     showToast('Payment record not found', { isError: true });
     return;
   }
 
-  const session = state.sessions.find((s) => s.Session_ID === payment.Session_ID);
-  const existingReceipt = getReceiptByPaymentId(payment.Payment_ID);
-  const sessionDate = session?.Date || payment.Paid_Date || todayISO();
+  const isStandalone = !payment;
+  const session = payment ? state.sessions.find((s) => s.Session_ID === payment.Session_ID) : null;
+  const defaultSessionDate = existingReceipt?.Session_Date || session?.Date || payment?.Paid_Date || todayISO();
   const durationLabel = session?.Duration ? `${parseDurationMins(session.Duration, 60)}m` : '60m';
 
   const normalizedPayMode =
     existingReceipt?.Payment_Mode ||
-    (payment.Payment_Mode === 'Bank' ? 'Bank Transfer' : payment.Payment_Mode || 'UPI');
+    (payment?.Payment_Mode === 'Bank' ? 'Bank Transfer' : payment?.Payment_Mode || 'UPI');
 
   const modes = ['UPI', 'Cash', 'Bank Transfer'];
   let selectedMode = modes.includes(normalizedPayMode) ? normalizedPayMode : 'UPI';
+
+  // Standalone-only fields (for pre-app / historical sessions without a payment record)
+  const sortedClients = state.clients
+    .slice()
+    .sort((a, b) => String(a.Name || '').localeCompare(String(b.Name || '')));
+
+  const initialClientId =
+    existingReceipt?.Client_ID ||
+    preselectedClientId ||
+    (!existingReceipt && sortedClients.length ? sortedClients[0].Client_ID : '');
+  const matchedClient = sortedClients.find((c) => c.Client_ID === initialClientId) || null;
+  const startCustomClient =
+    !sortedClients.length ||
+    Boolean(existingReceipt && !matchedClient && existingReceipt.Client_Name);
+
+  const clientSelect = isStandalone
+    ? el(
+        'select',
+        { className: 'select' },
+        ...sortedClients.map((c) =>
+          el(
+            'option',
+            { value: c.Client_ID, selected: !startCustomClient && c.Client_ID === initialClientId },
+            `${c.Name} (${formatINR(c.Standard_Fee || 0)})`
+          )
+        ),
+        el('option', { value: '__custom__', selected: startCustomClient }, 'Other / Type Client Name')
+      )
+    : null;
+
+  const customClientNameInput = isStandalone
+    ? el('input', {
+        type: 'text',
+        className: 'input',
+        placeholder: 'Enter client full name',
+        value: existingReceipt?.Client_Name || matchedClient?.Name || '',
+      })
+    : null;
+
+  const customClientWrap = isStandalone
+    ? el(
+        'div',
+        { className: 'field', hidden: !startCustomClient },
+        el('label', { className: 'field-label' }, 'Client Name'),
+        customClientNameInput
+      )
+    : null;
+
+  const sessionDateInput = isStandalone
+    ? el('input', { type: 'date', className: 'input', value: defaultSessionDate, required: true })
+    : null;
+
+  const issueDateInput = isStandalone
+    ? el('input', {
+        type: 'date',
+        className: 'input',
+        value: existingReceipt?.Issue_Date || todayISO(),
+        required: true,
+      })
+    : null;
+
+  const amountField = isStandalone
+    ? createFlexibleFeeField({
+        label: 'Total Amount Paid (INR ₹)',
+        helper: 'Total fee received for these past session(s).',
+        initialFee:
+          existingReceipt?.Amount ??
+          matchedClient?.Standard_Fee ??
+          1500,
+      })
+    : null;
+
+  if (isStandalone && clientSelect) {
+    clientSelect.addEventListener('change', () => {
+      const val = clientSelect.value;
+      const isCustom = val === '__custom__';
+      customClientWrap.hidden = !isCustom;
+      if (isCustom) {
+        if (!existingReceipt) customClientNameInput.value = '';
+        customClientNameInput.focus();
+      } else {
+        const picked = sortedClients.find((c) => c.Client_ID === val);
+        if (picked) {
+          customClientNameInput.value = picked.Name || '';
+          if (!existingReceipt) amountField.setValue(picked.Standard_Fee ?? 1500);
+        }
+      }
+    });
+  }
 
   const descInput = el('input', {
     type: 'text',
@@ -1434,9 +1545,22 @@ export function openReceiptSheet(paymentOrId) {
       'Download PDF'
     );
 
+    const delStandaloneBtn =
+      receipt && !receipt.Payment_ID
+        ? createConfirmDeleteButton({
+            label: 'Delete Past Receipt',
+            confirmLabel: 'Tap again to permanently delete receipt',
+            onConfirm: async () => {
+              await deleteReceipt(receipt.Receipt_ID);
+              closeSheet();
+              showToast(`Deleted ${receipt.Receipt_No}`);
+            },
+          })
+        : null;
+
     previewHost.replaceChildren(
       buildReceiptPreviewNode(receipt),
-      el('div', { className: 'receipt-actions-stack' }, shareBtn, dlBtn)
+      el('div', { className: 'receipt-actions-stack' }, shareBtn, dlBtn, delStandaloneBtn)
     );
     previewHost.hidden = false;
   }
@@ -1457,18 +1581,43 @@ export function openReceiptSheet(paymentOrId) {
       className: 'form-stack',
       onSubmit: async (e) => {
         e.preventDefault();
+        if (amountField && !amountField.validateRequired()) return;
+
+        let clientId = payment?.Client_ID || '';
+        let clientName = payment?.Client_Name || '';
+        if (isStandalone) {
+          const val = clientSelect.value;
+          if (val === '__custom__') {
+            clientId = '';
+            clientName = customClientNameInput.value.trim();
+            if (!clientName) {
+              customClientWrap.hidden = false;
+              customClientNameInput.focus();
+              showToast('Please enter the client name', { isError: true });
+              return;
+            }
+          } else {
+            const picked = sortedClients.find((c) => c.Client_ID === val);
+            clientId = picked?.Client_ID || '';
+            clientName = picked?.Name || customClientNameInput.value.trim();
+          }
+        }
+
         savePreviewBtn.disabled = true;
         savePreviewBtn.textContent = 'Saving...';
         const res = await createOrUpdateReceipt({
-          Payment_ID: payment.Payment_ID,
-          Session_ID: payment.Session_ID || '',
-          Client_ID: payment.Client_ID || '',
-          Client_Name: payment.Client_Name || '',
-          Session_Date: sessionDate,
-          Issue_Date: existingReceipt?.Issue_Date || payment.Paid_Date || todayISO(),
+          Receipt_ID: existingReceipt?.Receipt_ID || '',
+          Payment_ID: payment?.Payment_ID || '',
+          Session_ID: payment?.Session_ID || '',
+          Client_ID: clientId,
+          Client_Name: clientName,
+          Session_Date: isStandalone ? sessionDateInput.value : defaultSessionDate,
+          Issue_Date: isStandalone
+            ? issueDateInput.value
+            : existingReceipt?.Issue_Date || payment?.Paid_Date || todayISO(),
           Description: descInput.value.trim() || `Individual Counselling (${durationLabel})`,
           Sessions_Count: Math.max(1, parseInt(countInput.value, 10) || 1),
-          Amount: payment.Amount,
+          Amount: isStandalone ? amountField.getValue() : payment.Amount,
           Payment_Mode: selectedMode,
           Reference_ID: refInput.value.trim(),
         });
@@ -1478,29 +1627,47 @@ export function openReceiptSheet(paymentOrId) {
           showToast(res?.error || 'Could not save receipt', { isError: true });
           return;
         }
+        existingReceipt = res.receipt;
         renderPreviewSection(res.receipt);
         previewHost.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
         showToast(res.isNew ? `Receipt ${res.receipt.Receipt_No} created` : `Receipt ${res.receipt.Receipt_No} updated`);
       },
     },
-    el(
-      'div',
-      { className: 'card', style: 'background: var(--bg-canvas);' },
-      el(
-        'div',
-        { className: 'card-top' },
-        el(
+    isStandalone
+      ? el(
           'div',
-          {},
-          el('strong', {}, payment.Client_Name),
-          el('div', { className: 'card-meta' }, `Session Date: ${formatShortDate(sessionDate)} · ${durationLabel}`)
+          { className: 'field-helper', style: 'background: var(--bg-canvas); padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border);' },
+          'For sessions conducted before using this app — creates a standalone receipt without cluttering Sessions or Payments.'
+        )
+      : el(
+          'div',
+          { className: 'card', style: 'background: var(--bg-canvas);' },
+          el(
+            'div',
+            { className: 'card-top' },
+            el(
+              'div',
+              {},
+              el('strong', {}, payment.Client_Name),
+              el('div', { className: 'card-meta' }, `Session Date: ${formatShortDate(defaultSessionDate)} · ${durationLabel}`)
+            ),
+            el('div', { className: 'tabular', style: 'font-size: 17px; font-weight: 800;' }, formatINR(payment.Amount))
+          ),
+          existingReceipt
+            ? el('div', { className: 'card-meta tabular', style: 'margin-top: 4px;' }, `Receipt No.: ${existingReceipt.Receipt_No}`)
+            : null
         ),
-        el('div', { className: 'tabular', style: 'font-size: 17px; font-weight: 800;' }, formatINR(payment.Amount))
-      ),
-      existingReceipt
-        ? el('div', { className: 'card-meta tabular', style: 'margin-top: 4px;' }, `Receipt No.: ${existingReceipt.Receipt_No}`)
-        : null
-    ),
+    isStandalone ? el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Client'), clientSelect) : null,
+    customClientWrap,
+    isStandalone
+      ? el(
+          'div',
+          { className: 'field-row' },
+          el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Session Date'), sessionDateInput),
+          el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Receipt Issue Date'), issueDateInput)
+        )
+      : null,
+    amountField ? amountField.wrapper : null,
     el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Description'), descInput),
     el(
       'div',
@@ -1518,7 +1685,14 @@ export function openReceiptSheet(paymentOrId) {
     previewHost
   );
 
-  openSheet(existingReceipt ? `Receipt · ${existingReceipt.Receipt_No}` : 'Generate Payment Receipt', form);
+  openSheet(
+    existingReceipt
+      ? `Receipt · ${existingReceipt.Receipt_No}`
+      : isStandalone
+        ? 'Past Session Receipt'
+        : 'Generate Payment Receipt',
+    form
+  );
 }
 
 // ==========================================================================
@@ -2249,7 +2423,7 @@ export function openSettingsSheet() {
     el(
       'p',
       { className: 'field-helper', style: 'text-align: center; margin: 4px 0 0;' },
-      'Therapist Manager · Build v15'
+      'Therapist Manager · Build v16'
     )
   );
 

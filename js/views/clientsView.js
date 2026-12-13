@@ -305,6 +305,15 @@ function renderClientProfile(client) {
           },
           'Edit Intake & Fee'
         ),
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn--outline',
+            onClick: () => openReceiptSheet({ clientId: client.Client_ID }),
+          },
+          'Past Session Receipt'
+        ),
         stats.needsCheckIn && waUrl
           ? el(
               'a',
@@ -586,6 +595,67 @@ function renderClientProfile(client) {
               })()
             : null
         )
+      )
+    );
+  }
+
+  const standaloneReceipts = state.receipts.filter(
+    (r) => r.Client_ID === client.Client_ID && !r.Payment_ID
+  );
+  if (standaloneReceipts.length) {
+    const recWrap = el('div', { className: 'card-stack', style: 'margin-bottom: 18px;' });
+    for (const rec of standaloneReceipts) {
+      recWrap.appendChild(
+        el(
+          'article',
+          { className: 'card card--done' },
+          el(
+            'div',
+            { className: 'card-top' },
+            el(
+              'div',
+              {},
+              el('strong', {}, rec.Description || 'Past Session'),
+              el(
+                'div',
+                { className: 'card-meta' },
+                `Session: ${formatReadableDate(rec.Session_Date || rec.Issue_Date)} · ${rec.Sessions_Count || 1} session(s) · ${rec.Payment_Mode || 'UPI'}`
+              )
+            ),
+            el(
+              'div',
+              { style: 'text-align: right;' },
+              el('div', { className: 'tabular', style: 'font-weight: 700;' }, formatINR(rec.Amount)),
+              el('span', { className: 'badge badge--sage tabular', style: 'margin-top: 4px;' }, rec.Receipt_No)
+            )
+          ),
+          el(
+            'div',
+            { className: 'card-actions' },
+            el(
+              'button',
+              {
+                type: 'button',
+                className: 'btn btn--soft btn--sm',
+                onClick: () => openReceiptSheet({ receiptId: rec.Receipt_ID }),
+              },
+              'View / Share PDF'
+            )
+          )
+        )
+      );
+    }
+    root.appendChild(
+      el(
+        'section',
+        { className: 'section-block' },
+        el(
+          'div',
+          { className: 'section-head' },
+          el('h3', { className: 'section-title' }, 'Past / Standalone Receipts'),
+          el('span', { className: 'section-count tabular' }, `${standaloneReceipts.length}`)
+        ),
+        recWrap
       )
     );
   }
