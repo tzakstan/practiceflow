@@ -997,6 +997,34 @@ export function generateNextReceiptNo(issueDate) {
   return `REC-${year}-${String(maxSeq + 1).padStart(3, '0')}`;
 }
 
+export function parseReceiptLineItems(receipt) {
+  if (!receipt) return [];
+  let rawItems = receipt.Line_Items;
+  if (typeof rawItems === 'string' && rawItems.trim()) {
+    try {
+      rawItems = JSON.parse(rawItems);
+    } catch {
+      rawItems = null;
+    }
+  }
+  if (Array.isArray(rawItems) && rawItems.length) {
+    return rawItems.map((it) => ({
+      date: String(it.date || receipt.Session_Date || receipt.Issue_Date || todayISO()),
+      description: String(it.description || 'Individual Counselling (60m)').trim(),
+      sessions: Math.max(1, parseInt(it.sessions, 10) || 1),
+      amount: parseFeeINR(it.amount, 0),
+    }));
+  }
+  return [
+    {
+      date: receipt.Session_Date || receipt.Issue_Date || todayISO(),
+      description: String(receipt.Description || 'Individual Counselling (60m)').trim(),
+      sessions: Math.max(1, parseInt(receipt.Sessions_Count, 10) || 1),
+      amount: parseFeeINR(receipt.Amount, 0),
+    },
+  ];
+}
+
 export async function createOrUpdateReceipt(payload) {
   const paymentId = String(payload?.Payment_ID || '').trim();
   const receiptId = String(payload?.Receipt_ID || '').trim();
@@ -1009,15 +1037,53 @@ export async function createOrUpdateReceipt(payload) {
   }
 
   const nowIso = new Date().toISOString();
-  const safeCount = Math.max(1, parseInt(payload?.Sessions_Count, 10) || 1);
   const cleanMode = String(payload?.Payment_Mode || 'UPI').trim() || 'UPI';
-  const cleanDesc = String(payload?.Description || 'Individual Counselling (60m)').trim();
   const cleanRef = String(payload?.Reference_ID || '').trim();
   const cleanClientName = String(payload?.Client_Name || existing?.Client_Name || '').trim();
 
   if (!cleanClientName) {
     return { ok: false, error: 'Client name is required for a receipt.' };
   }
+
+  let rawItems = payload?.Line_Items;
+  if (typeof rawItems === 'string' && rawItems.trim()) {
+    try {
+      rawItems = JSON.parse(rawItems);
+    } catch {
+      rawItems = null;
+    }
+  }
+  const hasItems = Array.isArray(rawItems) && rawItems.length > 0;
+  const cleanItems = hasItems
+    ? rawItems
+        .map((it) => ({
+          date: String(it.date || payload?.Session_Date || payload?.Issue_Date || todayISO()),
+          description: String(it.description || 'Individual Counselling (60m)').trim(),
+          sessions: Math.max(1, parseInt(it.sessions, 10) || 1),
+          amount: parseFeeINR(it.amount, 0),
+        }))
+        .sort((a, b) => String(a.date).localeCompare(String(b.date)))
+    : null;
+
+  const safeCount = cleanItems
+    ? cleanItems.reduce((sum, it) => sum + it.sessions, 0)
+    : Math.max(1, parseInt(payload?.Sessions_Count, 10) || 1);
+
+  const computedAmount = cleanItems
+    ? cleanItems.reduce((sum, it) => sum + it.amount, 0)
+    : parseFeeINR(payload?.Amount, existing?.Amount || 0);
+
+  const firstSessionDate = cleanItems
+    ? cleanItems[0].date
+    : payload?.Session_Date || existing?.Session_Date || todayISO();
+
+  const summaryDesc = cleanItems
+    ? cleanItems.length === 1
+      ? cleanItems[0].description
+      : `${safeCount} Counselling Sessions`
+    : String(payload?.Description || 'Individual Counselling (60m)').trim();
+
+  const lineItemsJson = cleanItems ? JSON.stringify(cleanItems) : existing?.Line_Items || '';
 
   let record;
   if (existing) {
@@ -1028,18 +1094,16 @@ export async function createOrUpdateReceipt(payload) {
         ? {
             Client_ID: payload.Client_ID !== undefined ? String(payload.Client_ID || '') : existing.Client_ID,
             Client_Name: cleanClientName,
-            Session_Date: payload.Session_Date || existing.Session_Date || todayISO(),
+            Session_Date: firstSessionDate,
             Issue_Date: payload.Issue_Date || existing.Issue_Date || todayISO(),
-            Amount:
-              payload.Amount !== undefined
-                ? parseFeeINR(payload.Amount, existing.Amount || 0)
-                : existing.Amount,
+            Amount: computedAmount,
           }
         : {}),
-      Description: cleanDesc,
+      Description: summaryDesc,
       Sessions_Count: safeCount,
       Payment_Mode: cleanMode,
       Reference_ID: cleanRef,
+      Line_Items: lineItemsJson,
     };
   } else {
     const issueDate = payload?.Issue_Date || todayISO();
@@ -1051,13 +1115,14 @@ export async function createOrUpdateReceipt(payload) {
       Session_ID: payload?.Session_ID || '',
       Client_ID: payload?.Client_ID || '',
       Client_Name: cleanClientName,
-      Session_Date: payload?.Session_Date || issueDate,
-      Description: cleanDesc,
+      Session_Date: firstSessionDate,
+      Description: summaryDesc,
       Sessions_Count: safeCount,
-      Amount: parseFeeINR(payload?.Amount, 0),
+      Amount: computedAmount,
       Payment_Mode: cleanMode,
       Reference_ID: cleanRef,
       Created_At: nowIso,
+      Line_Items: lineItemsJson,
     };
   }
 

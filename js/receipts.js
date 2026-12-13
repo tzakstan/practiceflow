@@ -1,4 +1,5 @@
 import { loadSettings } from './config.js';
+import { parseReceiptLineItems } from './store.js';
 import { amountToIndianWords, el, formatINR } from './utils.js';
 
 const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -56,11 +57,12 @@ function formatPdfAmount(amount) {
  */
 export function buildReceiptPreviewNode(receipt, { forPrint = false } = {}) {
   const p = getProfileData();
-  const amountNum = Number(receipt.Amount) || 0;
+  const items = parseReceiptLineItems(receipt);
+  const totalSessions = items.reduce((sum, it) => sum + (Number(it.sessions) || 1), 0);
+  const computedTotal = items.reduce((sum, it) => sum + (Number(it.amount) || 0), 0);
+  const amountNum = computedTotal || Number(receipt.Amount) || 0;
   const amountWords = amountToIndianWords(amountNum);
   const issueLabel = formatReceiptDate(receipt.Issue_Date);
-  const sessionLabel = formatReceiptDate(receipt.Session_Date || receipt.Issue_Date);
-  const sessionsCount = Number(receipt.Sessions_Count) || 1;
   const refValue = String(receipt.Reference_ID || '').trim() || 'N/A';
 
   return el(
@@ -107,13 +109,15 @@ export function buildReceiptPreviewNode(receipt, { forPrint = false } = {}) {
         el(
           'tbody',
           {},
-          el(
-            'tr',
-            {},
-            el('td', { className: 'tabular' }, sessionLabel),
-            el('td', {}, receipt.Description || 'Individual Counselling (60m)'),
-            el('td', { className: 'receipt-num tabular' }, String(sessionsCount)),
-            el('td', { className: 'receipt-num tabular' }, formatINR(amountNum))
+          ...items.map((it) =>
+            el(
+              'tr',
+              {},
+              el('td', { className: 'tabular' }, formatReceiptDate(it.date)),
+              el('td', {}, it.description),
+              el('td', { className: 'receipt-num tabular' }, String(it.sessions || 1)),
+              el('td', { className: 'receipt-num tabular' }, formatINR(it.amount))
+            )
           )
         ),
         el(
@@ -122,7 +126,8 @@ export function buildReceiptPreviewNode(receipt, { forPrint = false } = {}) {
           el(
             'tr',
             { className: 'receipt-total-row' },
-            el('td', { colSpan: 3 }, 'TOTAL PAID'),
+            el('td', { colSpan: 2 }, 'TOTAL PAID'),
+            el('td', { className: 'receipt-num tabular' }, String(totalSessions)),
             el('td', { className: 'receipt-num tabular' }, formatINR(amountNum))
           )
         )
@@ -150,41 +155,44 @@ export function buildReceiptPreviewNode(receipt, { forPrint = false } = {}) {
 }
 
 /**
- * Generates a single-page A5 portrait PDF using jsPDF when loaded.
+ * Generates a clean PDF using jsPDF (auto A5 for concise bills, A4 for multi-session cumulative bills).
  */
 export function generateReceiptPdfBlob(receipt) {
   const JsPDFCtor = window.jspdf && window.jspdf.jsPDF;
   if (!JsPDFCtor) return null;
 
   const p = getProfileData();
-  const amountNum = Number(receipt.Amount) || 0;
+  const items = parseReceiptLineItems(receipt);
+  const totalSessions = items.reduce((sum, it) => sum + (Number(it.sessions) || 1), 0);
+  const computedTotal = items.reduce((sum, it) => sum + (Number(it.amount) || 0), 0);
+  const amountNum = computedTotal || Number(receipt.Amount) || 0;
   const amountWords = amountToIndianWords(amountNum);
   const issueLabel = formatReceiptDate(receipt.Issue_Date);
-  const sessionLabel = formatReceiptDate(receipt.Session_Date || receipt.Issue_Date);
-  const sessionsCount = Number(receipt.Sessions_Count) || 1;
   const refValue = String(receipt.Reference_ID || '').trim() || 'N/A';
 
-  // A5 portrait (148mm x 210mm) — compact single page ideal for mobile & WhatsApp
-  const doc = new JsPDFCtor({ unit: 'mm', format: 'a5', orientation: 'portrait' });
-  const pageW = 148;
-  const margin = 12;
-  const contentW = pageW - margin * 2; // 124mm
+  const paperFormat = items.length > 6 ? 'a4' : 'a5';
+  const doc = new JsPDFCtor({ unit: 'mm', format: paperFormat, orientation: 'portrait' });
+  const pageW = doc.internal.pageSize.getWidth();
+  const pageH = doc.internal.pageSize.getHeight();
+  const margin = paperFormat === 'a4' ? 16 : 12;
+  const contentW = pageW - margin * 2;
 
-  // Outer card frame
-  doc.setDrawColor(199, 214, 209);
-  doc.setLineWidth(0.4);
-  doc.roundedRect(8, 8, pageW - 16, 194, 2.5, 2.5, 'S');
+  function drawFrame() {
+    doc.setDrawColor(199, 214, 209);
+    doc.setLineWidth(0.4);
+    doc.roundedRect(8, 8, pageW - 16, pageH - 16, 2.5, 2.5, 'S');
+    doc.setFillColor(70, 117, 108);
+    doc.rect(8, 8, pageW - 16, 3, 'F');
+  }
 
-  // Top sage accent bar
-  doc.setFillColor(70, 117, 108);
-  doc.rect(8, 8, pageW - 16, 3, 'F');
+  drawFrame();
 
   let y = 19;
 
   // Header: Practice Name, Qualifications, Phone | Email | City
   doc.setTextColor(27, 43, 40);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(13.5);
+  doc.setFontSize(paperFormat === 'a4' ? 15 : 13.5);
   const nameLines = doc.splitTextToSize(p.name, contentW);
   doc.text(nameLines, pageW / 2, y, { align: 'center' });
   y += nameLines.length * 5.2;
@@ -235,43 +243,64 @@ export function generateReceiptPdfBlob(receipt) {
   y += Math.max(1, rfLines.length) * 4.5 + 3.5;
 
   // Line-Item Table: Date | Description | Sessions | Amount (INR)
-  // Column widths sum to 124mm: 24 + 54 + 18 + 28
+  const dateColW = 24;
+  const sessColW = 18;
+  const amtColW = 28;
+  const descColW = contentW - dateColW - sessColW - amtColW;
   const colDate = margin;
-  const colDesc = margin + 24;
-  const colSess = margin + 78;
-  const colAmt = margin + 96;
+  const colDesc = margin + dateColW;
+  const colSess = colDesc + descColW;
   const colRight = pageW - margin;
 
-  // Table header
-  doc.setFillColor(70, 117, 108);
-  doc.rect(margin, y, contentW, 7.5, 'F');
-  doc.setTextColor(255, 255, 255);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8.5);
-  doc.text('Date', colDate + 2, y + 5);
-  doc.text('Description', colDesc + 2, y + 5);
-  doc.text('Sessions', colSess + 9, y + 5, { align: 'center' });
-  doc.text('Amount (INR)', colRight - 2, y + 5, { align: 'right' });
-  y += 7.5;
+  function drawTableHeader() {
+    doc.setFillColor(70, 117, 108);
+    doc.rect(margin, y, contentW, 7.5, 'F');
+    doc.setTextColor(255, 255, 255);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.5);
+    doc.text('Date', colDate + 2, y + 5);
+    doc.text('Description', colDesc + 2, y + 5);
+    doc.text('Sessions', colSess + sessColW / 2, y + 5, { align: 'center' });
+    doc.text('Amount (INR)', colRight - 2, y + 5, { align: 'right' });
+    y += 7.5;
+  }
 
-  // Line-item row
-  const descText = receipt.Description || 'Individual Counselling (60m)';
-  const descLines = doc.splitTextToSize(descText, 50);
-  const rowH = Math.max(9.5, descLines.length * 4.2 + 4);
+  drawTableHeader();
 
-  doc.setDrawColor(214, 224, 220);
-  doc.setFillColor(255, 255, 255);
-  doc.rect(margin, y, contentW, rowH, 'FD');
+  // Render every session item cleanly with auto pagination
+  for (const it of items) {
+    const descText = String(it.description || 'Individual Counselling (60m)');
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.8);
+    const descLines = doc.splitTextToSize(descText, descColW - 4);
+    const rowH = Math.max(8.5, descLines.length * 4.1 + 3.8);
 
-  doc.setTextColor(27, 43, 40);
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.8);
-  doc.text(sessionLabel, colDate + 2, y + 5.5);
-  doc.text(descLines, colDesc + 2, y + 5.5);
-  doc.text(String(sessionsCount), colSess + 9, y + 5.5, { align: 'center' });
-  doc.setFont('helvetica', 'bold');
-  doc.text(formatPdfAmount(amountNum), colRight - 2, y + 5.5, { align: 'right' });
-  y += rowH;
+    if (y + rowH > pageH - 54) {
+      doc.addPage();
+      drawFrame();
+      y = 18;
+      drawTableHeader();
+    }
+
+    doc.setDrawColor(214, 224, 220);
+    doc.setFillColor(255, 255, 255);
+    doc.rect(margin, y, contentW, rowH, 'FD');
+
+    doc.setTextColor(27, 43, 40);
+    doc.setFont('helvetica', 'normal');
+    doc.text(formatReceiptDate(it.date), colDate + 2, y + 5.2);
+    doc.text(descLines, colDesc + 2, y + 5.2);
+    doc.text(String(it.sessions || 1), colSess + sessColW / 2, y + 5.2, { align: 'center' });
+    doc.setFont('helvetica', 'bold');
+    doc.text(formatPdfAmount(it.amount), colRight - 2, y + 5.2, { align: 'right' });
+    y += rowH;
+  }
+
+  if (y + 52 > pageH - 12) {
+    doc.addPage();
+    drawFrame();
+    y = 18;
+  }
 
   // Total Row
   doc.setFillColor(238, 245, 243);
@@ -280,6 +309,7 @@ export function generateReceiptPdfBlob(receipt) {
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9.5);
   doc.text('TOTAL PAID', colDate + 2, y + 5.6);
+  doc.text(String(totalSessions), colSess + sessColW / 2, y + 5.6, { align: 'center' });
   doc.text(formatPdfAmount(amountNum), colRight - 2, y + 5.6, { align: 'right' });
   y += 14.5;
 
@@ -307,10 +337,10 @@ export function generateReceiptPdfBlob(receipt) {
   doc.text('Reference / UPI ID:', margin + 3, y + 11.6);
   doc.setFont('helvetica', 'normal');
   doc.text(refValue, margin + 35, y + 11.6);
-  y += 23;
+  y += 22;
 
   // Footer: Authorized Signatory + Computer-generated disclaimer
-  const footerY = Math.max(y, 174);
+  const footerY = Math.max(y, pageH - 28);
   doc.setDrawColor(218, 226, 223);
   doc.line(margin, footerY - 5, pageW - margin, footerY - 5);
 
@@ -323,7 +353,7 @@ export function generateReceiptPdfBlob(receipt) {
   doc.setFont('helvetica', 'italic');
   doc.setFontSize(7.8);
   const footLines = doc.splitTextToSize(p.footerNote, contentW);
-  doc.text(footLines, pageW / 2, footerY + 7, { align: 'center' });
+  doc.text(footLines, pageW / 2, footerY + 6.5, { align: 'center' });
 
   const blob = doc.output('blob');
   return { blob, filename: getReceiptFilename(receipt) };

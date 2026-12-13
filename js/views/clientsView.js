@@ -312,7 +312,7 @@ function renderClientProfile(client) {
             className: 'btn btn--outline',
             onClick: () => openReceiptSheet({ clientId: client.Client_ID }),
           },
-          'Past Session Receipt'
+          'Past / Cumulative Receipt'
         ),
         stats.needsCheckIn && waUrl
           ? el(

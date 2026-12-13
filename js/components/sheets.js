@@ -18,6 +18,7 @@ import {
   getReceiptByPaymentId,
   markPaymentPaid,
   markSessionDone,
+  parseReceiptLineItems,
   refreshFromBackend,
   rescheduleSession,
   resetDemoData,
@@ -1377,7 +1378,7 @@ export function openReceiptSheet(paymentOrOptions = {}) {
   const modes = ['UPI', 'Cash', 'Bank Transfer'];
   let selectedMode = modes.includes(normalizedPayMode) ? normalizedPayMode : 'UPI';
 
-  // Standalone-only fields (for pre-app / historical sessions without a payment record)
+  // Standalone / Cumulative multi-session fields
   const sortedClients = state.clients
     .slice()
     .sort((a, b) => String(a.Name || '').localeCompare(String(b.Name || '')));
@@ -1424,10 +1425,6 @@ export function openReceiptSheet(paymentOrOptions = {}) {
       )
     : null;
 
-  const sessionDateInput = isStandalone
-    ? el('input', { type: 'date', className: 'input', value: defaultSessionDate, required: true })
-    : null;
-
   const issueDateInput = isStandalone
     ? el('input', {
         type: 'date',
@@ -1437,51 +1434,223 @@ export function openReceiptSheet(paymentOrOptions = {}) {
       })
     : null;
 
-  const amountField = isStandalone
-    ? createFlexibleFeeField({
-        label: 'Total Amount Paid (INR ₹)',
-        helper: 'Total fee received for these past session(s).',
-        initialFee:
-          existingReceipt?.Amount ??
-          matchedClient?.Standard_Fee ??
-          1500,
+  // Multi-session line items builder for standalone / cumulative bills
+  let lineItems = isStandalone
+    ? existingReceipt
+      ? parseReceiptLineItems(existingReceipt).map((it) => ({ ...it }))
+      : [
+          {
+            date: todayISO(),
+            description: 'Individual Counselling (60m)',
+            sessions: 1,
+            amount: matchedClient?.Standard_Fee ?? 1500,
+          },
+        ]
+    : [];
+
+  const itemsStack = isStandalone ? el('div', { className: 'receipt-items-stack' }) : null;
+  const totalSummaryBar = isStandalone ? el('div', { className: 'receipt-total-bar tabular' }) : null;
+  const importPaidBtn = isStandalone
+    ? el('button', { type: 'button', className: 'btn btn--outline btn--sm', hidden: true }, '')
+    : null;
+
+  function getSelectedStandaloneClient() {
+    if (!isStandalone || !clientSelect) return null;
+    if (clientSelect.value === '__custom__') return null;
+    return sortedClients.find((c) => c.Client_ID === clientSelect.value) || null;
+  }
+
+  function refreshImportBtn() {
+    if (!importPaidBtn) return;
+    const picked = getSelectedStandaloneClient();
+    const paidRows = picked
+      ? state.payments.filter((p) => p.Client_ID === picked.Client_ID && p.Status === 'Paid')
+      : [];
+    if (paidRows.length) {
+      importPaidBtn.textContent = `Load Paid Sessions (${paidRows.length})`;
+      importPaidBtn.hidden = false;
+    } else {
+      importPaidBtn.hidden = true;
+    }
+  }
+
+  function updateStandaloneTotals() {
+    if (!totalSummaryBar) return;
+    const totalCount = lineItems.reduce((sum, it) => sum + (Number(it.sessions) || 1), 0);
+    const totalAmt = lineItems.reduce((sum, it) => sum + parseFeeINR(it.amount, 0), 0);
+    totalSummaryBar.replaceChildren(
+      el('span', {}, `Total Sessions: ${totalCount}`),
+      el('strong', {}, `Total: ${formatINR(totalAmt)}`)
+    );
+  }
+
+  function renderStandaloneItemRows() {
+    if (!itemsStack) return;
+    itemsStack.replaceChildren(
+      ...lineItems.map((item, idx) => {
+        const dInput = el('input', {
+          type: 'date',
+          className: 'input',
+          value: item.date || todayISO(),
+          required: true,
+        });
+        dInput.addEventListener('change', () => {
+          lineItems[idx].date = dInput.value;
+        });
+
+        const aInput = el('input', {
+          type: 'number',
+          inputMode: 'numeric',
+          min: '0',
+          step: '1',
+          className: 'input tabular',
+          placeholder: '₹ Fee',
+          value: String(parseFeeINR(item.amount, 0)),
+          required: true,
+        });
+        aInput.addEventListener('input', () => {
+          lineItems[idx].amount = parseFeeINR(aInput.value, 0);
+          updateStandaloneTotals();
+        });
+
+        const descRowInput = el('input', {
+          type: 'text',
+          className: 'input',
+          placeholder: 'e.g. Individual Counselling (60m, Online)',
+          value: item.description || '',
+          required: true,
+        });
+        descRowInput.addEventListener('input', () => {
+          lineItems[idx].description = descRowInput.value;
+        });
+
+        return el(
+          'div',
+          { className: 'receipt-item-row' },
+          el(
+            'div',
+            { className: 'receipt-item-head' },
+            el('span', { className: 'receipt-item-title' }, `Session #${idx + 1}`),
+            lineItems.length > 1
+              ? el(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'receipt-remove-btn',
+                    onClick: () => {
+                      lineItems.splice(idx, 1);
+                      renderStandaloneItemRows();
+                    },
+                  },
+                  'Remove'
+                )
+              : null
+          ),
+          el(
+            'div',
+            { className: 'field-row' },
+            el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Session Date'), dInput),
+            el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Fee (INR ₹)'), aInput)
+          ),
+          el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Session Details'), descRowInput)
+        );
+      })
+    );
+    updateStandaloneTotals();
+  }
+
+  if (isStandalone) {
+    renderStandaloneItemRows();
+    refreshImportBtn();
+
+    importPaidBtn.addEventListener('click', () => {
+      const picked = getSelectedStandaloneClient();
+      if (!picked) return;
+      const paidRows = state.payments
+        .filter((p) => p.Client_ID === picked.Client_ID && p.Status === 'Paid')
+        .map((p) => {
+          const ses = state.sessions.find((s) => s.Session_ID === p.Session_ID);
+          const dur = ses?.Duration ? `${parseDurationMins(ses.Duration, 60)}m` : '60m';
+          const modePart = ses?.Mode ? `, ${ses.Mode}` : '';
+          return {
+            date: ses?.Date || p.Paid_Date || todayISO(),
+            description: `Individual Counselling (${dur}${modePart})`,
+            sessions: 1,
+            amount: parseFeeINR(p.Amount, 0),
+          };
+        })
+        .sort((a, b) => String(a.date).localeCompare(String(b.date)));
+      if (!paidRows.length) return;
+      lineItems = paidRows;
+      renderStandaloneItemRows();
+      showToast(`Loaded ${paidRows.length} paid session(s)`);
+    });
+
+    if (clientSelect) {
+      clientSelect.addEventListener('change', () => {
+        const val = clientSelect.value;
+        const isCustom = val === '__custom__';
+        customClientWrap.hidden = !isCustom;
+        if (isCustom) {
+          if (!existingReceipt) customClientNameInput.value = '';
+          customClientNameInput.focus();
+        } else {
+          const picked = sortedClients.find((c) => c.Client_ID === val);
+          if (picked) {
+            customClientNameInput.value = picked.Name || '';
+            if (!existingReceipt && lineItems.length === 1) {
+              lineItems[0].amount = picked.Standard_Fee ?? 1500;
+              renderStandaloneItemRows();
+            }
+          }
+        }
+        refreshImportBtn();
+      });
+    }
+  }
+
+  const addItemBtn = isStandalone
+    ? el(
+        'button',
+        {
+          type: 'button',
+          className: 'btn btn--soft btn--sm',
+          onClick: () => {
+            const last = lineItems[lineItems.length - 1];
+            const picked = getSelectedStandaloneClient();
+            lineItems.push({
+              date: last?.date || todayISO(),
+              description: last?.description || 'Individual Counselling (60m)',
+              sessions: 1,
+              amount: picked?.Standard_Fee ?? last?.amount ?? 1500,
+            });
+            renderStandaloneItemRows();
+          },
+        },
+        '+ Add Session Date'
+      )
+    : null;
+
+  const descInput = !isStandalone
+    ? el('input', {
+        type: 'text',
+        className: 'input',
+        value: existingReceipt?.Description || `Individual Counselling (${durationLabel})`,
+        required: true,
       })
     : null;
 
-  if (isStandalone && clientSelect) {
-    clientSelect.addEventListener('change', () => {
-      const val = clientSelect.value;
-      const isCustom = val === '__custom__';
-      customClientWrap.hidden = !isCustom;
-      if (isCustom) {
-        if (!existingReceipt) customClientNameInput.value = '';
-        customClientNameInput.focus();
-      } else {
-        const picked = sortedClients.find((c) => c.Client_ID === val);
-        if (picked) {
-          customClientNameInput.value = picked.Name || '';
-          if (!existingReceipt) amountField.setValue(picked.Standard_Fee ?? 1500);
-        }
-      }
-    });
-  }
-
-  const descInput = el('input', {
-    type: 'text',
-    className: 'input',
-    value: existingReceipt?.Description || `Individual Counselling (${durationLabel})`,
-    required: true,
-  });
-
-  const countInput = el('input', {
-    type: 'number',
-    inputMode: 'numeric',
-    min: '1',
-    step: '1',
-    className: 'input tabular',
-    value: String(existingReceipt?.Sessions_Count || 1),
-    required: true,
-  });
+  const countInput = !isStandalone
+    ? el('input', {
+        type: 'number',
+        inputMode: 'numeric',
+        min: '1',
+        step: '1',
+        className: 'input tabular',
+        value: String(existingReceipt?.Sessions_Count || 1),
+        required: true,
+      })
+    : null;
 
   const refInput = el('input', {
     type: 'text',
@@ -1581,7 +1750,6 @@ export function openReceiptSheet(paymentOrOptions = {}) {
       className: 'form-stack',
       onSubmit: async (e) => {
         e.preventDefault();
-        if (amountField && !amountField.validateRequired()) return;
 
         let clientId = payment?.Client_ID || '';
         let clientName = payment?.Client_Name || '';
@@ -1601,7 +1769,27 @@ export function openReceiptSheet(paymentOrOptions = {}) {
             clientId = picked?.Client_ID || '';
             clientName = picked?.Name || customClientNameInput.value.trim();
           }
+          if (!lineItems.length) {
+            showToast('Add at least one session date.', { isError: true });
+            return;
+          }
         }
+
+        const submitLineItems = isStandalone
+          ? lineItems.map((it) => ({
+              date: it.date || todayISO(),
+              description: String(it.description || 'Individual Counselling (60m)').trim(),
+              sessions: Math.max(1, parseInt(it.sessions, 10) || 1),
+              amount: parseFeeINR(it.amount, 0),
+            }))
+          : [
+              {
+                date: defaultSessionDate,
+                description: descInput.value.trim() || `Individual Counselling (${durationLabel})`,
+                sessions: Math.max(1, parseInt(countInput.value, 10) || 1),
+                amount: parseFeeINR(payment.Amount, 0),
+              },
+            ];
 
         savePreviewBtn.disabled = true;
         savePreviewBtn.textContent = 'Saving...';
@@ -1611,15 +1799,20 @@ export function openReceiptSheet(paymentOrOptions = {}) {
           Session_ID: payment?.Session_ID || '',
           Client_ID: clientId,
           Client_Name: clientName,
-          Session_Date: isStandalone ? sessionDateInput.value : defaultSessionDate,
+          Session_Date: isStandalone ? submitLineItems[0].date : defaultSessionDate,
           Issue_Date: isStandalone
             ? issueDateInput.value
             : existingReceipt?.Issue_Date || payment?.Paid_Date || todayISO(),
-          Description: descInput.value.trim() || `Individual Counselling (${durationLabel})`,
-          Sessions_Count: Math.max(1, parseInt(countInput.value, 10) || 1),
-          Amount: isStandalone ? amountField.getValue() : payment.Amount,
+          Description: !isStandalone
+            ? descInput.value.trim() || `Individual Counselling (${durationLabel})`
+            : undefined,
+          Sessions_Count: !isStandalone ? Math.max(1, parseInt(countInput.value, 10) || 1) : undefined,
+          Amount: isStandalone
+            ? submitLineItems.reduce((sum, it) => sum + it.amount, 0)
+            : payment.Amount,
           Payment_Mode: selectedMode,
           Reference_ID: refInput.value.trim(),
+          Line_Items: submitLineItems,
         });
         savePreviewBtn.disabled = false;
         savePreviewBtn.textContent = 'Save & Preview Receipt';
@@ -1637,7 +1830,7 @@ export function openReceiptSheet(paymentOrOptions = {}) {
       ? el(
           'div',
           { className: 'field-helper', style: 'background: var(--bg-canvas); padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border);' },
-          'For sessions conducted before using this app — creates a standalone receipt without cluttering Sessions or Payments.'
+          'Add one or multiple session dates (for pre-app sessions or cumulative multi-session bills) without altering Sessions or Payments.'
         )
       : el(
           'div',
@@ -1660,21 +1853,27 @@ export function openReceiptSheet(paymentOrOptions = {}) {
     isStandalone ? el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Client'), clientSelect) : null,
     customClientWrap,
     isStandalone
+      ? el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Receipt Issue Date'), issueDateInput)
+      : null,
+    isStandalone
+      ? el(
+          'div',
+          { className: 'field' },
+          el('label', { className: 'field-label' }, 'Sessions Included in Bill'),
+          itemsStack,
+          el('div', { className: 'receipt-items-actions' }, addItemBtn, importPaidBtn),
+          totalSummaryBar
+        )
+      : null,
+    !isStandalone ? el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Description'), descInput) : null,
+    !isStandalone
       ? el(
           'div',
           { className: 'field-row' },
-          el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Session Date'), sessionDateInput),
-          el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Receipt Issue Date'), issueDateInput)
+          el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Sessions Count'), countInput),
+          el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Reference / UPI ID'), refInput)
         )
-      : null,
-    amountField ? amountField.wrapper : null,
-    el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Description'), descInput),
-    el(
-      'div',
-      { className: 'field-row' },
-      el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Sessions Count'), countInput),
-      el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Reference / UPI ID'), refInput)
-    ),
+      : el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Reference / UPI ID'), refInput),
     el(
       'div',
       { className: 'field' },
@@ -1689,7 +1888,7 @@ export function openReceiptSheet(paymentOrOptions = {}) {
     existingReceipt
       ? `Receipt · ${existingReceipt.Receipt_No}`
       : isStandalone
-        ? 'Past Session Receipt'
+        ? 'Past / Cumulative Receipt'
         : 'Generate Payment Receipt',
     form
   );
@@ -2423,7 +2622,7 @@ export function openSettingsSheet() {
     el(
       'p',
       { className: 'field-helper', style: 'text-align: center; margin: 4px 0 0;' },
-      'Therapist Manager · Build v16'
+      'Therapist Manager · Build v17'
     )
   );
 

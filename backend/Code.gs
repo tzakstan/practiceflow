@@ -120,8 +120,9 @@ var SCHEMA = {
       'Payment_Mode',
       'Reference_ID',
       'Created_At',
+      'Line_Items',
     ],
-    textCols: [1, 2, 3, 4, 5, 6, 8, 13, 14],
+    textCols: [1, 2, 3, 4, 5, 6, 8, 13, 14, 15],
     inrCols: [11],
   },
 };
@@ -392,7 +393,7 @@ function readEntity_(ss, entityKey) {
   if (lastRow < 2) return [];
 
   var tz = ss.getSpreadsheetTimeZone();
-  var numCols = Math.min(def.headers.length, Math.max(sheet.getLastColumn(), def.headers.length));
+  var numCols = Math.min(def.headers.length, Math.max(sheet.getLastColumn(), 1));
   var values = sheet.getRange(2, 1, lastRow - 1, numCols).getValues();
   var records = [];
 
@@ -471,6 +472,9 @@ function applyOperation_(ss, op) {
     if (def.inrCols.indexOf(idx + 1) !== -1) {
       var num = Number(val);
       return isNaN(num) ? 0 : Math.round(num);
+    }
+    if (typeof val === 'object') {
+      return JSON.stringify(val);
     }
     return String(val);
   });

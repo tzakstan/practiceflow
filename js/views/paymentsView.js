@@ -80,7 +80,7 @@ export function renderPaymentsView() {
       style: 'margin-bottom: 12px;',
       onClick: () => openReceiptSheet({}),
     },
-    '+ Issue Past / Pre-App Receipt'
+    '+ Issue Past / Cumulative Receipt'
   );
 
   const filterBar = el(
