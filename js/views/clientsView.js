@@ -6,6 +6,7 @@ import {
   openMarkDoneSheet,
   openMarkPaidSheet,
   openNewClientSheet,
+  openReceiptSheet,
   openRescheduleSessionSheet,
   showToast,
 } from '../components/sheets.js';
@@ -14,6 +15,7 @@ import {
   getClientById,
   getClientPendingBillItems,
   getClientStats,
+  getReceiptByPaymentId,
   setState,
   state,
 } from '../store.js';
@@ -568,6 +570,20 @@ function renderClientProfile(client) {
                 },
                 'Mark Paid'
               )
+            : null,
+          pay && isPaid
+            ? (() => {
+                const existingReceipt = getReceiptByPaymentId(pay.Payment_ID);
+                return el(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'btn btn--outline',
+                    onClick: () => openReceiptSheet(pay.Payment_ID),
+                  },
+                  existingReceipt ? `View Receipt · ${existingReceipt.Receipt_No}` : 'Generate Receipt'
+                );
+              })()
             : null
         )
       )

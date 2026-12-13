@@ -271,5 +271,24 @@ export function createInitialMockData() {
         Paid_Date: '',
       },
     ],
+
+    receipts: [
+      {
+        Receipt_ID: 'RCT-501',
+        Receipt_No: `REC-${new Date().getFullYear()}-001`,
+        Issue_Date: sevenDaysAgo,
+        Payment_ID: 'PAY-401',
+        Session_ID: 'SES-304',
+        Client_ID: 'CL-201',
+        Client_Name: 'Ananya Sharma',
+        Session_Date: sevenDaysAgo,
+        Description: 'Individual Counselling (60m)',
+        Sessions_Count: 1,
+        Amount: 1500,
+        Payment_Mode: 'UPI',
+        Reference_ID: 'UPI-41082911',
+        Created_At: `${sevenDaysAgo}T18:30:00.000Z`,
+      },
+    ],
   };
 }

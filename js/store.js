@@ -26,6 +26,7 @@ export const state = {
   clients: [],
   sessions: [],
   payments: [],
+  receipts: [],
   isLoading: true,
   syncStatus: 'idle', // 'idle' | 'syncing' | 'offline' | 'error'
   pendingSyncCount: 0,
@@ -64,6 +65,7 @@ export async function initializeData({ backgroundRefresh = true } = {}) {
     state.clients = cached.clients || [];
     state.sessions = cached.sessions || [];
     state.payments = cached.payments || [];
+    state.receipts = cached.receipts || [];
     state.isLoading = false;
     notify();
   } else {
@@ -100,6 +102,7 @@ export async function refreshFromBackend() {
       clients: data.clients,
       sessions: data.sessions,
       payments: data.payments,
+      receipts: data.receipts || [],
       isLoading: false,
       syncStatus: 'idle',
       pendingSyncCount: getPendingQueue().length,
@@ -124,6 +127,7 @@ export async function resetDemoData() {
     clients: fresh.clients,
     sessions: fresh.sessions,
     payments: fresh.payments,
+    receipts: fresh.receipts || [],
     syncStatus: 'idle',
     pendingSyncCount: 0,
     lastError: '',
@@ -142,6 +146,7 @@ async function commitOptimistic(applyLocal, operations) {
     clients: state.clients,
     sessions: state.sessions,
     payments: state.payments,
+    receipts: state.receipts,
   });
   setState({
     syncStatus: 'syncing',
@@ -970,6 +975,78 @@ export function getWeeklyOverview(offsetWeeks = 0) {
     clientsContactedList: Array.from(clientsContactedMap.values()),
     dormantClients,
   };
+}
+
+export function getReceiptByPaymentId(paymentId) {
+  if (!paymentId) return null;
+  return state.receipts.find((r) => r.Payment_ID === paymentId) || null;
+}
+
+export function generateNextReceiptNo(issueDate) {
+  const yearMatch = String(issueDate || '').match(/^(\d{4})/);
+  const year = yearMatch ? yearMatch[1] : String(new Date().getFullYear());
+  const rx = new RegExp(`^REC-${year}-(\\d+)$`, 'i');
+  let maxSeq = 0;
+  for (const r of state.receipts) {
+    const m = String(r.Receipt_No || '').trim().match(rx);
+    if (m) {
+      const seq = Number(m[1]);
+      if (Number.isFinite(seq) && seq > maxSeq) maxSeq = seq;
+    }
+  }
+  return `REC-${year}-${String(maxSeq + 1).padStart(3, '0')}`;
+}
+
+export async function createOrUpdateReceipt(payload) {
+  const paymentId = payload?.Payment_ID;
+  if (!paymentId) return { ok: false, error: 'Missing Payment_ID' };
+
+  const existing = getReceiptByPaymentId(paymentId);
+  const nowIso = new Date().toISOString();
+  const safeCount = Math.max(1, parseInt(payload.Sessions_Count, 10) || 1);
+  const cleanMode = String(payload.Payment_Mode || 'UPI').trim() || 'UPI';
+  const cleanDesc = String(payload.Description || 'Individual Counselling (60m)').trim();
+  const cleanRef = String(payload.Reference_ID || '').trim();
+
+  const record = existing
+    ? {
+        ...existing,
+        Description: cleanDesc,
+        Sessions_Count: safeCount,
+        Payment_Mode: cleanMode,
+        Reference_ID: cleanRef,
+      }
+    : {
+        Receipt_ID: generateId('RCT'),
+        Receipt_No: generateNextReceiptNo(payload.Issue_Date),
+        Issue_Date: payload.Issue_Date || todayISO(),
+        Payment_ID: paymentId,
+        Session_ID: payload.Session_ID || '',
+        Client_ID: payload.Client_ID || '',
+        Client_Name: payload.Client_Name || '',
+        Session_Date: payload.Session_Date || todayISO(),
+        Description: cleanDesc,
+        Sessions_Count: safeCount,
+        Amount: parseFeeINR(payload.Amount, 0),
+        Payment_Mode: cleanMode,
+        Reference_ID: cleanRef,
+        Created_At: nowIso,
+      };
+
+  const res = await commitOptimistic(
+    () => {
+      if (existing) {
+        state.receipts = state.receipts.map((r) =>
+          r.Receipt_ID === existing.Receipt_ID ? record : r
+        );
+      } else {
+        state.receipts = [record, ...state.receipts];
+      }
+    },
+    [{ entity: 'receipts', type: 'upsert', idField: 'Receipt_ID', record }]
+  );
+
+  return { ...res, receipt: record, isNew: !existing };
 }
 
 export async function saveWeeklyReportToSheets(overview) {

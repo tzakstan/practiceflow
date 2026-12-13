@@ -22,6 +22,15 @@ export const DEFAULT_CONFIG = {
     feeReminder:
       'Hi {name},\n\nHere is a summary of your pending counselling session fees:\n\n{items}\n\n*Total Amount Due: {total}*\n\nPlease share a confirmation once completed. Thank you!',
   },
+  practiceProfile: {
+    name: '[Counsellor / Practice Name]',
+    qualifications: '[Qualifications / Title]',
+    phone: '',
+    email: '',
+    city: '',
+    signatoryName: '',
+    footerNote: 'This is a computer-generated receipt and does not require a physical signature.',
+  },
 };
 
 const SETTINGS_KEY = 'practiceflow_settings_v1';
@@ -40,6 +49,10 @@ export function loadSettings() {
         ...DEFAULT_CONFIG.WHATSAPP_TEMPLATES,
         ...(parsed.WHATSAPP_TEMPLATES || {}),
       },
+      practiceProfile: {
+        ...DEFAULT_CONFIG.practiceProfile,
+        ...(parsed.practiceProfile || {}),
+      },
     };
   } catch {
     return structuredCloneSettings(DEFAULT_CONFIG);
@@ -54,6 +67,10 @@ export function saveSettings(nextSettings) {
       ...DEFAULT_CONFIG.WHATSAPP_TEMPLATES,
       ...(nextSettings.WHATSAPP_TEMPLATES || {}),
     },
+    practiceProfile: {
+      ...DEFAULT_CONFIG.practiceProfile,
+      ...(nextSettings.practiceProfile || {}),
+    },
   };
   localStorage.setItem(SETTINGS_KEY, JSON.stringify(merged));
   return merged;
@@ -64,5 +81,6 @@ function structuredCloneSettings(cfg) {
     ...cfg,
     FEE_PRESETS: [...cfg.FEE_PRESETS],
     WHATSAPP_TEMPLATES: { ...cfg.WHATSAPP_TEMPLATES },
+    practiceProfile: { ...cfg.practiceProfile },
   };
 }

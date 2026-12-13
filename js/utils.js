@@ -99,6 +99,94 @@ export function formatDuration(mins) {
   return `${safe} mins`;
 }
 
+const INDIAN_ONES = [
+  '',
+  'One',
+  'Two',
+  'Three',
+  'Four',
+  'Five',
+  'Six',
+  'Seven',
+  'Eight',
+  'Nine',
+  'Ten',
+  'Eleven',
+  'Twelve',
+  'Thirteen',
+  'Fourteen',
+  'Fifteen',
+  'Sixteen',
+  'Seventeen',
+  'Eighteen',
+  'Nineteen',
+];
+
+const INDIAN_TENS = [
+  '',
+  '',
+  'Twenty',
+  'Thirty',
+  'Forty',
+  'Fifty',
+  'Sixty',
+  'Seventy',
+  'Eighty',
+  'Ninety',
+];
+
+function twoDigitsToWords(n) {
+  if (n < 20) return INDIAN_ONES[n];
+  const ten = Math.floor(n / 10);
+  const one = n % 10;
+  return one ? `${INDIAN_TENS[ten]} ${INDIAN_ONES[one]}` : INDIAN_TENS[ten];
+}
+
+function intToIndianWords(num) {
+  if (num === 0) return 'Zero';
+  const parts = [];
+  if (num >= 10000000) {
+    parts.push(`${intToIndianWords(Math.floor(num / 10000000))} Crore`);
+    num %= 10000000;
+  }
+  if (num >= 100000) {
+    parts.push(`${twoDigitsToWords(Math.floor(num / 100000))} Lakh`);
+    num %= 100000;
+  }
+  if (num >= 1000) {
+    parts.push(`${twoDigitsToWords(Math.floor(num / 1000))} Thousand`);
+    num %= 1000;
+  }
+  if (num >= 100) {
+    parts.push(`${INDIAN_ONES[Math.floor(num / 100)]} Hundred`);
+    num %= 100;
+  }
+  if (num > 0) {
+    parts.push(twoDigitsToWords(num));
+  }
+  return parts.join(' ').trim();
+}
+
+/**
+ * Converts INR amount into Indian numbering words (supporting paise if decimal).
+ * e.g. 1500 -> "Rupees One Thousand Five Hundred Only"
+ * e.g. 125000 -> "Rupees One Lakh Twenty Five Thousand Only"
+ */
+export function amountToIndianWords(amount) {
+  const num = Number(amount);
+  if (!Number.isFinite(num) || num <= 0) {
+    return 'Rupees Zero Only';
+  }
+  const rupees = Math.floor(num);
+  const paise = Math.round((num - rupees) * 100);
+  const rupeeWords = intToIndianWords(rupees);
+  if (paise > 0) {
+    const paiseWords = twoDigitsToWords(paise);
+    return `Rupees ${rupeeWords} and ${paiseWords} Paise Only`;
+  }
+  return `Rupees ${rupeeWords} Only`;
+}
+
 /**
  * Builds a complete formatted WhatsApp bill listing every pending session's
  * date, duration, mode, individual INR amount, and combined total due.

@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'practiceflow-v14';
+const CACHE_VERSION = 'practiceflow-v15';
 const STATIC_CACHE = `${CACHE_VERSION}-static`;
 const RUNTIME_CACHE = `${CACHE_VERSION}-runtime`;
 
@@ -8,6 +8,7 @@ const APP_SHELL = [
   './offline.html',
   './manifest.json',
   './css/styles.css',
+  './js/vendor/jspdf.umd.min.js',
   './js/config.js',
   './js/utils.js',
   './js/mockData.js',
@@ -15,6 +16,7 @@ const APP_SHELL = [
   './js/store.js',
   './js/notifications.js',
   './js/reports.js',
+  './js/receipts.js',
   './js/app.js',
   './js/components/privacyGate.js',
   './js/components/sheets.js',

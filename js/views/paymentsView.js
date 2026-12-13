@@ -1,6 +1,12 @@
 import { loadSettings } from '../config.js';
-import { openMarkPaidSheet } from '../components/sheets.js';
-import { getClientPendingBillItems, getPendingPayments, setState, state } from '../store.js';
+import { openMarkPaidSheet, openReceiptSheet } from '../components/sheets.js';
+import {
+  getClientPendingBillItems,
+  getPendingPayments,
+  getReceiptByPaymentId,
+  setState,
+  state,
+} from '../store.js';
 import {
   buildClientBillMessage,
   buildWhatsAppUrl,
@@ -100,6 +106,7 @@ export function renderPaymentsView() {
       const sesDate = ses ? formatShortDate(ses.Date) : 'Session';
       const sesDur = ses ? formatDuration(ses.Duration) : '60 mins';
       const isPaid = pay.Status === 'Paid';
+      const existingReceipt = isPaid ? getReceiptByPaymentId(pay.Payment_ID) : null;
 
       const clientPendingItems = isPaid ? [] : getClientPendingBillItems(pay.Client_ID);
       const clientPendingTotal = clientPendingItems.reduce((s, it) => s + (Number(it.amount) || 0), 0);
@@ -174,7 +181,22 @@ export function renderPaymentsView() {
                     )
                   : null
               )
-            : null
+            : el(
+                'div',
+                { className: 'card-actions card-actions--between' },
+                existingReceipt
+                  ? el('span', { className: 'badge badge--sage tabular' }, existingReceipt.Receipt_No)
+                  : el('span', { className: 'card-meta' }, 'Receipt not issued yet'),
+                el(
+                  'button',
+                  {
+                    type: 'button',
+                    className: `btn ${existingReceipt ? 'btn--soft' : 'btn--outline'} btn--sm`,
+                    onClick: () => openReceiptSheet(pay.Payment_ID),
+                  },
+                  existingReceipt ? 'View Receipt' : 'Generate Receipt'
+                )
+              )
         )
       );
     }

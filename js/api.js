@@ -145,7 +145,14 @@ export async function flushPendingQueue() {
 function getMockDb() {
   try {
     const raw = localStorage.getItem(MOCK_STORAGE_KEY);
-    if (raw) return JSON.parse(raw);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed.receipts)) {
+        parsed.receipts = createInitialMockData().receipts || [];
+        localStorage.setItem(MOCK_STORAGE_KEY, JSON.stringify(parsed));
+      }
+      return parsed;
+    }
   } catch {
     // fallback below
   }
@@ -213,6 +220,7 @@ export async function fetchAllData() {
     clients: Array.isArray(data.clients) ? data.clients : [],
     sessions: Array.isArray(data.sessions) ? data.sessions : [],
     payments: Array.isArray(data.payments) ? data.payments : [],
+    receipts: Array.isArray(data.receipts) ? data.receipts : [],
   };
   saveCachedDataset(normalized);
   return normalized;

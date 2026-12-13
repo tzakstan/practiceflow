@@ -1,17 +1,20 @@
 import { testLiveConnection } from '../api.js';
 import { loadSettings, saveSettings } from '../config.js';
 import { createNotificationCard } from '../notifications.js';
+import { buildReceiptPreviewNode, downloadReceiptPdf, shareReceiptPdf } from '../receipts.js';
 import {
   addClient,
   addEnquiry,
   bookSession,
   convertEnquiryToClient,
+  createOrUpdateReceipt,
   deleteClient,
   deleteEnquiry,
   deleteSession,
   findNextAvailableTimeSlot,
   findSessionOverlap,
   formatOverlapMessage,
+  getReceiptByPaymentId,
   markPaymentPaid,
   markSessionDone,
   refreshFromBackend,
@@ -28,6 +31,7 @@ import {
   formatDateTime,
   formatINR,
   formatReadableTime,
+  formatShortDate,
   hashPin,
   parseDurationMins,
   parseFeeINR,
@@ -53,15 +57,32 @@ const CALENDAR_PLUS_ICON = `
 
 let toastTimer = null;
 
-export function showToast(message, { isError = false } = {}) {
+export function showToast(message, { isError = false, actionLabel, onAction, durationMs = 2800 } = {}) {
   const container = document.getElementById('toast-container');
+  const actionBtn =
+    actionLabel && typeof onAction === 'function'
+      ? el(
+          'button',
+          {
+            type: 'button',
+            className: 'toast-action-btn',
+            onClick: () => {
+              clearTimeout(toastTimer);
+              container.replaceChildren();
+              onAction();
+            },
+          },
+          actionLabel
+        )
+      : null;
+
   container.replaceChildren(
-    el('div', { className: `toast ${isError ? 'toast--error' : ''}` }, message)
+    el('div', { className: `toast ${isError ? 'toast--error' : ''}` }, el('span', {}, message), actionBtn)
   );
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
     container.replaceChildren();
-  }, 2800);
+  }, durationMs);
 }
 
 const sheetRoot = document.getElementById('sheet-root');
@@ -1276,7 +1297,11 @@ export function openMarkPaidSheet(payment) {
     if (!feeField.validateRequired()) return;
     await markPaymentPaid(payment.Payment_ID, mode, feeField.getValue());
     closeSheet();
-    showToast(`Marked paid (${formatINR(feeField.getValue())} via ${mode})`);
+    showToast(`Marked paid (${formatINR(feeField.getValue())} via ${mode})`, {
+      actionLabel: 'Generate Receipt',
+      durationMs: 5500,
+      onAction: () => openReceiptSheet(payment.Payment_ID),
+    });
   }
 
   const body = el(
@@ -1304,6 +1329,196 @@ export function openMarkPaidSheet(payment) {
   );
 
   openSheet('Mark Fee Paid', body);
+}
+
+// ==========================================================================
+// 7B. Formal Payment Receipt / Bill Generator Sheet
+// ==========================================================================
+
+export function openReceiptSheet(paymentOrId) {
+  const paymentId = typeof paymentOrId === 'string' ? paymentOrId : paymentOrId?.Payment_ID;
+  const payment = state.payments.find((p) => p.Payment_ID === paymentId);
+  if (!payment) {
+    showToast('Payment record not found', { isError: true });
+    return;
+  }
+
+  const session = state.sessions.find((s) => s.Session_ID === payment.Session_ID);
+  const existingReceipt = getReceiptByPaymentId(payment.Payment_ID);
+  const sessionDate = session?.Date || payment.Paid_Date || todayISO();
+  const durationLabel = session?.Duration ? `${parseDurationMins(session.Duration, 60)}m` : '60m';
+
+  const normalizedPayMode =
+    existingReceipt?.Payment_Mode ||
+    (payment.Payment_Mode === 'Bank' ? 'Bank Transfer' : payment.Payment_Mode || 'UPI');
+
+  const modes = ['UPI', 'Cash', 'Bank Transfer'];
+  let selectedMode = modes.includes(normalizedPayMode) ? normalizedPayMode : 'UPI';
+
+  const descInput = el('input', {
+    type: 'text',
+    className: 'input',
+    value: existingReceipt?.Description || `Individual Counselling (${durationLabel})`,
+    required: true,
+  });
+
+  const countInput = el('input', {
+    type: 'number',
+    inputMode: 'numeric',
+    min: '1',
+    step: '1',
+    className: 'input tabular',
+    value: String(existingReceipt?.Sessions_Count || 1),
+    required: true,
+  });
+
+  const refInput = el('input', {
+    type: 'text',
+    className: 'input',
+    placeholder: 'Optional UPI Ref / Transaction ID',
+    value: existingReceipt?.Reference_ID || '',
+  });
+
+  const modeBtns = modes.map((m) =>
+    el(
+      'button',
+      {
+        type: 'button',
+        className: `seg-btn ${selectedMode === m ? 'is-active' : ''}`,
+        onClick: () => {
+          selectedMode = m;
+          modeBtns.forEach((b, idx) => b.classList.toggle('is-active', modes[idx] === selectedMode));
+        },
+      },
+      m
+    )
+  );
+
+  const previewHost = el('div', { className: 'receipt-preview-host', hidden: !existingReceipt });
+
+  function renderPreviewSection(receipt) {
+    const shareBtn = el(
+      'button',
+      {
+        type: 'button',
+        className: 'btn btn--wa btn--full',
+        onClick: async () => {
+          shareBtn.disabled = true;
+          try {
+            const res = await shareReceiptPdf(receipt);
+            if (res.mode === 'pdf') {
+              showToast(`Downloaded ${res.filename} for WhatsApp sharing`);
+            } else if (res.mode === 'print') {
+              showToast('Opened print/PDF dialog');
+            }
+          } finally {
+            shareBtn.disabled = false;
+          }
+        },
+      },
+      'Share PDF (WhatsApp)'
+    );
+
+    const dlBtn = el(
+      'button',
+      {
+        type: 'button',
+        className: 'btn btn--primary btn--full',
+        onClick: () => {
+          const res = downloadReceiptPdf(receipt);
+          showToast(
+            res.mode === 'print' ? 'Opened print/PDF dialog' : `Downloaded ${res.filename}`
+          );
+        },
+      },
+      'Download PDF'
+    );
+
+    previewHost.replaceChildren(
+      buildReceiptPreviewNode(receipt),
+      el('div', { className: 'receipt-actions-stack' }, shareBtn, dlBtn)
+    );
+    previewHost.hidden = false;
+  }
+
+  if (existingReceipt) {
+    renderPreviewSection(existingReceipt);
+  }
+
+  const savePreviewBtn = el(
+    'button',
+    { type: 'submit', className: 'btn btn--primary btn--full' },
+    'Save & Preview Receipt'
+  );
+
+  const form = el(
+    'form',
+    {
+      className: 'form-stack',
+      onSubmit: async (e) => {
+        e.preventDefault();
+        savePreviewBtn.disabled = true;
+        savePreviewBtn.textContent = 'Saving...';
+        const res = await createOrUpdateReceipt({
+          Payment_ID: payment.Payment_ID,
+          Session_ID: payment.Session_ID || '',
+          Client_ID: payment.Client_ID || '',
+          Client_Name: payment.Client_Name || '',
+          Session_Date: sessionDate,
+          Issue_Date: existingReceipt?.Issue_Date || payment.Paid_Date || todayISO(),
+          Description: descInput.value.trim() || `Individual Counselling (${durationLabel})`,
+          Sessions_Count: Math.max(1, parseInt(countInput.value, 10) || 1),
+          Amount: payment.Amount,
+          Payment_Mode: selectedMode,
+          Reference_ID: refInput.value.trim(),
+        });
+        savePreviewBtn.disabled = false;
+        savePreviewBtn.textContent = 'Save & Preview Receipt';
+        if (!res?.ok) {
+          showToast(res?.error || 'Could not save receipt', { isError: true });
+          return;
+        }
+        renderPreviewSection(res.receipt);
+        previewHost.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        showToast(res.isNew ? `Receipt ${res.receipt.Receipt_No} created` : `Receipt ${res.receipt.Receipt_No} updated`);
+      },
+    },
+    el(
+      'div',
+      { className: 'card', style: 'background: var(--bg-canvas);' },
+      el(
+        'div',
+        { className: 'card-top' },
+        el(
+          'div',
+          {},
+          el('strong', {}, payment.Client_Name),
+          el('div', { className: 'card-meta' }, `Session Date: ${formatShortDate(sessionDate)} · ${durationLabel}`)
+        ),
+        el('div', { className: 'tabular', style: 'font-size: 17px; font-weight: 800;' }, formatINR(payment.Amount))
+      ),
+      existingReceipt
+        ? el('div', { className: 'card-meta tabular', style: 'margin-top: 4px;' }, `Receipt No.: ${existingReceipt.Receipt_No}`)
+        : null
+    ),
+    el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Description'), descInput),
+    el(
+      'div',
+      { className: 'field-row' },
+      el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Sessions Count'), countInput),
+      el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Reference / UPI ID'), refInput)
+    ),
+    el(
+      'div',
+      { className: 'field' },
+      el('label', { className: 'field-label' }, 'Payment Mode'),
+      el('div', { className: 'segmented segmented--3' }, ...modeBtns)
+    ),
+    savePreviewBtn,
+    previewHost
+  );
+
+  openSheet(existingReceipt ? `Receipt · ${existingReceipt.Receipt_No}` : 'Generate Payment Receipt', form);
 }
 
 // ==========================================================================
@@ -1735,6 +1950,71 @@ export function openSettingsSheet() {
   const tplFee = el('textarea', { className: 'textarea' });
   tplFee.value = cfg.WHATSAPP_TEMPLATES.feeReminder;
 
+  const prof = cfg.practiceProfile || {};
+  const profNameInput = el('input', {
+    type: 'text',
+    className: 'input',
+    placeholder: '[Counsellor / Practice Name]',
+    value: prof.name || '',
+  });
+  const profQualInput = el('input', {
+    type: 'text',
+    className: 'input',
+    placeholder: 'e.g. M.Sc. Counselling Psychology',
+    value: prof.qualifications || '',
+  });
+  const profPhoneInput = el('input', {
+    type: 'tel',
+    className: 'input',
+    placeholder: '+91 98...',
+    value: prof.phone || '',
+  });
+  const profEmailInput = el('input', {
+    type: 'email',
+    className: 'input',
+    placeholder: 'name@practice.in',
+    value: prof.email || '',
+  });
+  const profCityInput = el('input', {
+    type: 'text',
+    className: 'input',
+    placeholder: 'e.g. Bengaluru',
+    value: prof.city || '',
+  });
+  const profSignatoryInput = el('input', {
+    type: 'text',
+    className: 'input',
+    placeholder: 'Defaults to Practice Name if blank',
+    value: prof.signatoryName || '',
+  });
+  const profFooterInput = el('textarea', {
+    className: 'textarea',
+    style: 'min-height: 68px;',
+    placeholder: 'This is a computer-generated receipt and does not require a physical signature.',
+  });
+  profFooterInput.value = prof.footerNote || '';
+
+  const practiceProfileSection = el(
+    'details',
+    { className: 'settings-collapsible' },
+    el('summary', { className: 'settings-collapsible-summary' }, 'Receipt / Practice Profile'),
+    el(
+      'div',
+      { className: 'settings-collapsible-body' },
+      el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Practice / Counsellor Name'), profNameInput),
+      el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Qualifications / Title'), profQualInput),
+      el(
+        'div',
+        { className: 'field-row' },
+        el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Phone'), profPhoneInput),
+        el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'City'), profCityInput)
+      ),
+      el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Email'), profEmailInput),
+      el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Authorized Signatory Name'), profSignatoryInput),
+      el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Receipt Footer Note'), profFooterInput)
+    )
+  );
+
   const errorNode = el('p', { className: 'field-error', hidden: true });
   const testStatusNode = el('p', {
     className: 'field-helper',
@@ -1813,6 +2093,7 @@ export function openSettingsSheet() {
           clients: state.clients,
           sessions: state.sessions,
           payments: state.payments,
+          receipts: state.receipts,
         };
         const blob = new Blob([JSON.stringify(snapshot, null, 2)], { type: 'application/json' });
         const url = URL.createObjectURL(blob);
@@ -1903,6 +2184,17 @@ export function openSettingsSheet() {
             followup: tplFollowup.value.trim() || cfg.WHATSAPP_TEMPLATES.followup,
             feeReminder: tplFee.value.trim() || cfg.WHATSAPP_TEMPLATES.feeReminder,
           },
+          practiceProfile: {
+            name: profNameInput.value.trim() || '[Counsellor / Practice Name]',
+            qualifications: profQualInput.value.trim() || '[Qualifications / Title]',
+            phone: profPhoneInput.value.trim(),
+            email: profEmailInput.value.trim(),
+            city: profCityInput.value.trim(),
+            signatoryName: profSignatoryInput.value.trim(),
+            footerNote:
+              profFooterInput.value.trim() ||
+              'This is a computer-generated receipt and does not require a physical signature.',
+          },
         };
 
         if (pinVal) {
@@ -1946,6 +2238,7 @@ export function openSettingsSheet() {
       tplFee,
       el('span', { className: 'field-helper' }, 'Placeholders: {name}, {items} (session dates, durations & ₹), {total}')
     ),
+    practiceProfileSection,
     errorNode,
     saveBtn,
     el('div', { className: 'field' }, el('label', { className: 'field-label' }, 'Phone Notifications'), createNotificationCard({ mode: 'settings' })),
@@ -1956,7 +2249,7 @@ export function openSettingsSheet() {
     el(
       'p',
       { className: 'field-helper', style: 'text-align: center; margin: 4px 0 0;' },
-      'Therapist Manager · Build v14'
+      'Therapist Manager · Build v15'
     )
   );
 

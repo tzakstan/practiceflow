@@ -102,6 +102,28 @@ var SCHEMA = {
     textCols: [1, 2, 3, 9],
     inrCols: [10],
   },
+  receipts: {
+    sheetName: 'Receipts',
+    idField: 'Receipt_ID',
+    headers: [
+      'Receipt_ID',
+      'Receipt_No',
+      'Issue_Date',
+      'Payment_ID',
+      'Session_ID',
+      'Client_ID',
+      'Client_Name',
+      'Session_Date',
+      'Description',
+      'Sessions_Count',
+      'Amount',
+      'Payment_Mode',
+      'Reference_ID',
+      'Created_At',
+    ],
+    textCols: [1, 2, 3, 4, 5, 6, 8, 13, 14],
+    inrCols: [11],
+  },
 };
 
 /**
@@ -125,55 +147,55 @@ var PROP_SENT_MAP = 'PRACTICEFLOW_SENT_REMINDERS';
  * freezes row 1, formats INR currency and plain-text date/phone columns,
  * and initializes an API secret token in ScriptProperties.
  */
+function ensureSchemaSheet_(ss, def) {
+  var sheet = ss.getSheetByName(def.sheetName);
+  if (!sheet) {
+    sheet = ss.insertSheet(def.sheetName);
+  }
+
+  var headers = def.headers;
+  var headerRange = sheet.getRange(1, 1, 1, headers.length);
+  var existingHeaders = headerRange.getValues()[0];
+  var isEmpty = existingHeaders.every(function (cell) {
+    return cell === '';
+  });
+
+  if (isEmpty) {
+    headerRange.setValues([headers]);
+  } else {
+    // Backfill any newly added trailing schema columns on existing sheets
+    for (var h = 0; h < headers.length; h++) {
+      if (!existingHeaders[h]) {
+        sheet.getRange(1, h + 1).setValue(headers[h]);
+      }
+    }
+  }
+
+  headerRange
+    .setBackground('#46756C')
+    .setFontColor('#FAF8F5')
+    .setFontWeight('bold')
+    .setVerticalAlignment('middle');
+  sheet.setRowHeight(1, 34);
+  sheet.setFrozenRows(1);
+
+  var maxRows = Math.max(sheet.getMaxRows() - 1, 200);
+  def.textCols.forEach(function (colIdx) {
+    sheet.getRange(2, colIdx, maxRows, 1).setNumberFormat('@');
+  });
+  def.inrCols.forEach(function (colIdx) {
+    sheet.getRange(2, colIdx, maxRows, 1).setNumberFormat('"₹"#,##0');
+  });
+
+  sheet.autoResizeColumns(1, headers.length);
+  return sheet;
+}
+
 function setupDatabase() {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
 
   Object.keys(SCHEMA).forEach(function (entityKey) {
-    var def = SCHEMA[entityKey];
-    var sheet = ss.getSheetByName(def.sheetName);
-    if (!sheet) {
-      sheet = ss.insertSheet(def.sheetName);
-    }
-
-    var headers = def.headers;
-    var headerRange = sheet.getRange(1, 1, 1, headers.length);
-    var existingHeaders = headerRange.getValues()[0];
-    var isEmpty = existingHeaders.every(function (cell) {
-      return cell === '';
-    });
-
-    if (isEmpty) {
-      headerRange.setValues([headers]);
-    } else {
-      // Backfill any newly added trailing schema columns (e.g., Duration) on existing sheets
-      for (var h = 0; h < headers.length; h++) {
-        if (!existingHeaders[h]) {
-          sheet.getRange(1, h + 1).setValue(headers[h]);
-        }
-      }
-    }
-
-    // Format header row cleanly and freeze row 1
-    headerRange
-      .setBackground('#46756C')
-      .setFontColor('#FAF8F5')
-      .setFontWeight('bold')
-      .setVerticalAlignment('middle');
-    sheet.setRowHeight(1, 34);
-    sheet.setFrozenRows(1);
-
-    // Prevent Google Sheets from reformatting phone numbers, YYYY-MM-DD dates, or HH:mm times
-    var maxRows = Math.max(sheet.getMaxRows() - 1, 200);
-    def.textCols.forEach(function (colIdx) {
-      sheet.getRange(2, colIdx, maxRows, 1).setNumberFormat('@');
-    });
-
-    // Format fee / payment amounts in Indian Rupees (INR)
-    def.inrCols.forEach(function (colIdx) {
-      sheet.getRange(2, colIdx, maxRows, 1).setNumberFormat('"₹"#,##0');
-    });
-
-    sheet.autoResizeColumns(1, headers.length);
+    ensureSchemaSheet_(ss, SCHEMA[entityKey]);
   });
 
   // Remove untouched default "Sheet1" if all 4 database sheets are present
@@ -256,6 +278,7 @@ function doGet(e) {
         clients: readEntity_(ss, 'clients'),
         sessions: readEntity_(ss, 'sessions'),
         payments: readEntity_(ss, 'payments'),
+        receipts: readEntity_(ss, 'receipts'),
       });
     }
 
@@ -410,13 +433,8 @@ function applyOperation_(ss, op) {
   }
   var def = SCHEMA[op.entity];
   var sheet = ss.getSheetByName(def.sheetName);
-  if (!sheet && op.entity === 'weeklyReports') {
-    sheet = ss.insertSheet(def.sheetName);
-    sheet.getRange(1, 1, 1, def.headers.length).setValues([def.headers]);
-    sheet.setFrozenRows(1);
-  }
   if (!sheet) {
-    throw new Error('Sheet "' + def.sheetName + '" not found. Run setupDatabase() first.');
+    sheet = ensureSchemaSheet_(ss, def);
   }
 
   var record = op.record || {};
